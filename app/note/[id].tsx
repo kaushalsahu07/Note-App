@@ -4,7 +4,7 @@ import { View, TextInput, TouchableOpacity, Text, StyleSheet, ScrollView, Keyboa
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { loadAllNotes, updateNote, Note, upsertNotePasswordInManager, deleteNotePasswordFromManager, archiveNotes, unarchiveNotes } from '../../utils/storage';
 import { hashPassword, verifyPassword } from '../../utils/passwordUtils';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import AccessPasswordDialog from '../../components/AccessPasswordDialog';
 import PasswordProtectionDialog from '../../components/PasswordProtectionDialog';
 import Animated, { useSharedValue, useAnimatedStyle, withSpring } from 'react-native-reanimated';
@@ -141,9 +141,11 @@ export default function NoteViewScreen() {
     };
     const success = await updateNote(updated);
     if (success) {
-      await upsertNotePasswordInManager(originalNote.id, originalNote.title, password);
       setOriginalNote(updated);
-      Alert.alert('🔒 Note Locked', 'This note is now password protected.\nPassword saved in Password Manager.');
+      Alert.alert('Note locked', 'Save a copy of this password in Password Manager?', [
+        { text: 'Skip', style: 'cancel' },
+        { text: 'Save password', onPress: () => upsertNotePasswordInManager(originalNote.id, originalNote.title, password) },
+      ]);
     } else {
       Alert.alert('Error', 'Failed to set password.');
     }

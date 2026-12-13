@@ -5,7 +5,7 @@ import { useRouter, useFocusEffect } from 'expo-router';
 import { useState, useEffect, useCallback } from 'react';
 import NoteCard from '../components/NoteCard';
 import { loadArchivedNotes, unarchiveNotes, deleteNotes, Note, updateNote } from '../utils/storage';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import Animated, {
   FadeInDown, FadeInUp, FadeOutDown,
 } from 'react-native-reanimated';
@@ -59,12 +59,12 @@ export default function ArchiveScreen() {
     setIsSelectionMode(false);
   };
 
-  const handleLongPress = (id: string) => {
+  const handleLongPress = useCallback((id: string) => {
     setIsSelectionMode(true);
     setSelectedIds([id]);
-  };
+  }, []);
 
-  const handleCardPress = (item: Note) => {
+  const handleCardPress = useCallback((item: Note) => {
     if (isSelectionMode) {
       setSelectedIds(prev =>
         prev.includes(item.id) ? prev.filter(i => i !== item.id) : [...prev, item.id]
@@ -72,9 +72,9 @@ export default function ArchiveScreen() {
     } else {
       router.push(item.tasks ? `/edit/todo/${item.id}` : `/note/${item.id}`);
     }
-  };
+  }, [isSelectionMode, router]);
 
-  const handleTaskToggle = async (noteId: string, taskId: string) => {
+  const handleTaskToggle = useCallback(async (noteId: string, taskId: string) => {
     const noteToUpdate = notes.find(n => n.id === noteId);
     if (!noteToUpdate?.tasks) return;
     const updatedTasks = noteToUpdate.tasks.map(t =>
@@ -83,7 +83,7 @@ export default function ArchiveScreen() {
     const updatedNote = { ...noteToUpdate, tasks: updatedTasks, lastModified: new Date().toISOString() };
     const success = await updateNote(updatedNote);
     if (success) setNotes(notes.map(n => n.id === noteId ? updatedNote : n));
-  };
+  }, [notes]);
 
   const handleUnarchiveSelected = async () => {
     await unarchiveNotes(selectedIds);
@@ -142,8 +142,8 @@ export default function ArchiveScreen() {
           <NoteCard
             note={item}
             index={index}
-            onPress={() => handleCardPress(item)}
-            onLongPress={() => handleLongPress(item.id)}
+            onPress={handleCardPress}
+            onLongPress={handleLongPress}
             isSelectionMode={isSelectionMode}
             isSelected={selectedIds.includes(item.id)}
             onTaskToggle={handleTaskToggle}

@@ -153,7 +153,7 @@ export async function restoreFromBackup(passphrase?: string) {
     // Format 1: Direct array of notes [ { id, title, ... } ]
     if (Array.isArray(parsed)) {
       notesArray = parsed;
-      passwordsArray = [];
+      passwordsArray = await loadRawPasswords();
     }
     // Format 2: Encrypted export format { encrypted: true, data: "..." }
     else if (parsed.encrypted && typeof parsed.data === 'string') {
@@ -164,6 +164,7 @@ export async function restoreFromBackup(passphrase?: string) {
       }
       try {
         notesArray = await decryptObject<Note[]>(parsed.data, pw);
+        passwordsArray = await loadRawPasswords();
       } catch {
         Alert.alert('Decryption Failed', 'Wrong passphrase or corrupted backup.');
         return false;
@@ -189,7 +190,7 @@ export async function restoreFromBackup(passphrase?: string) {
     // Format 4: Standard full backup { notes: [...], passwords: [...] }
     else if (parsed.notes && Array.isArray(parsed.notes)) {
       notesArray = parsed.notes;
-      passwordsArray = Array.isArray(parsed.passwords) ? parsed.passwords : [];
+      passwordsArray = Array.isArray(parsed.passwords) ? parsed.passwords : await loadRawPasswords();
     }
     else {
       throw new Error('Unrecognized backup format.');

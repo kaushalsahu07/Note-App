@@ -2,7 +2,7 @@
   "expo": {
     "name": "Notes",
     "slug": "note",
-    "version": "1.5.0",
+    "version": "1.5.5",
     "owner": "kaushalsahus-team",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -42,7 +42,7 @@
         }
       },
       "eas": {
-        "projectId": "Your Project ID"
+        "projectId": "a0dfd742-2f57-42be-85fe-641cd4087546"
       }
     }
   }

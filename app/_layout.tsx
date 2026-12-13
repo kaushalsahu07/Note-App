@@ -23,19 +23,12 @@ function AppStack() {
   }, []);
 
   const checkE2EELock = async () => {
-    const startTime = Date.now();
     try {
       const enabled = await isE2EEEnabled();
       setIsLocked(enabled);
     } catch {
       setIsLocked(false);
     } finally {
-      // Ensure splash is visible for at least 650ms for a smooth entrance and exit
-      const elapsed = Date.now() - startTime;
-      const minDuration = 650;
-      if (elapsed < minDuration) {
-        await new Promise((resolve) => setTimeout(resolve, minDuration - elapsed));
-      }
       setCheckingE2EE(false);
       // Start auto-sync listener (runs in background)
       startAutoSync();

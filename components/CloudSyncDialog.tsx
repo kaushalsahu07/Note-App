@@ -1,10 +1,12 @@
+import * as Crypto from 'expo-crypto';
+import { saveRecoveryKey } from '../utils/cloudSync';
 import { CustomAlert as Alert } from './CustomAlert';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, Modal, TextInput,
   ActivityIndicator, ScrollView, KeyboardAvoidingView, Platform,
 } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import Animated, { FadeInDown, FadeIn, ZoomIn } from 'react-native-reanimated';
 import { useTheme } from '../context/ThemeContext';
 import { Colors } from '../constants/Colors';
@@ -37,6 +39,8 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
   const [viewMode, setViewMode] = useState<ViewMode>('auth');
   const [authMode, setAuthMode] = useState<AuthMode>('register');
   const [email, setEmail] = useState('');
+  const [confirmRecovery, setConfirmRecovery] = useState(false);
+  const [recovery, setRecovery] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -129,6 +133,15 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
   const handleAuth = async () => {
     setError('');
 
+    if (!/^[a-f0-9]{64}$/i.test(recovery.trim()) || recovery.trim() === password) {
+      setError('Enter your saved recovery key, or generate and save one for a new or legacy backup.');
+      return;
+    }
+
+    if (confirmRecovery) {
+      setError('Save a private copy of your generated key and confirm below.');
+      return;
+    }
     if (!email.trim() || !password) {
       setError('Please fill in all fields');
       return;
@@ -152,6 +165,8 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
         : await login(email, password);
 
       if (result.success) {
+        await saveRecoveryKey(recovery.trim().toLowerCase());
+        setRecovery('');
         setViewMode('dashboard');
         setEmail('');
         setPassword('');
@@ -350,9 +365,7 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
                   <Animated.View entering={FadeInDown.delay(100).duration(400)} style={styles.warningBanner}>
                     <Ionicons name="warning" size={20} color="#F59E0B" />
                     <Text style={styles.warningText}>
-                      Your password is your encryption key. If you forget it, your cloud data will be{' '}
-                      <Text style={{ fontWeight: '800' }}>permanently lost</Text>. We cannot recover it.{'\n'}
-                      Do not share your password with anyone.
+                      Save your cloud recovery key somewhere private. You need it to restore a backup on another device.
                     </Text>
                   </Animated.View>
                 )}
@@ -408,6 +421,19 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
                     <Ionicons name={showPassword ? 'eye-off-outline' : 'eye-outline'} size={18} color={colors.icon} />
                   </TouchableOpacity>
                 </View>
+
+                <Text style={styles.warningText}>Enter your saved recovery key. For a new or legacy backup, generate a key and save a copy.</Text>
+                <TextInput style={styles.input} placeholder="Cloud recovery key" value={recovery}
+                  onChangeText={setRecovery} autoCapitalize="none" autoCorrect={false} />
+                <TouchableOpacity onPress={() => { setRecovery(Array.from(Crypto.getRandomBytes(32), b => b.toString(16).padStart(2, '0')).join('')); setConfirmRecovery(true); }}>
+                  <Text style={styles.authTabText}>Generate recovery key</Text>
+                </TouchableOpacity>
+
+                {confirmRecovery && (
+                  <TouchableOpacity onPress={() => setConfirmRecovery(false)}>
+                    <Text style={styles.authTabText}>I saved my recovery key</Text>
+                  </TouchableOpacity>
+                )}
 
                 {/* Password Strength */}
                 {authMode === 'register' && password.length > 0 && (

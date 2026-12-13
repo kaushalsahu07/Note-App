@@ -31,7 +31,7 @@ A modern, light & dark-themed notes & to-do app built with **Expo** (React Nativ
 | Animations | [React Native Reanimated](https://docs.swmansion.com/react-native-reanimated/) |
 | Icons | [@expo/vector-icons](https://icons.expo.fyi/) (Ionicons) |
 | Storage | AsyncStorage via `utils/storage.ts` |
-| Encryption | AES-256 CTR + HMAC-SHA-256 via `expo-crypto` (`utils/encryption.ts`) |
+| Encryption | AES-256-GCM (legacy encrypted data remains readable) via `expo-crypto` (`utils/encryption.ts`) |
 | Language | TypeScript & Node.js |
 | Sync Server | Express.js, MongoDB |
 
@@ -84,3 +84,5 @@ X (Tweeter): [@kaushalsahu_07](https://x.com/kaushalsahu_07?t=7nk-jApWrJkgW6Ywkl
 </p>
 
 <br> Created with ❤️ by Kaushal Sahu
+
+Upgrade the sync server before updating clients. On each device, unlock the vault, sign in with the same saved cloud recovery key, then restore from cloud before uploading an existing backup. Generate a recovery key once when upgrading a legacy account. New cloud snapshots require the updated app.

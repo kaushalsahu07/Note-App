@@ -7,7 +7,7 @@ import NoteCard from '../components/NoteCard';
 import SearchBar from '../components/SearchBar';
 import { loadNotes, togglePinNotes, Note, deleteNotes, updateNote, setNotesChangeListener, archiveNotes } from '../utils/storage';
 import Settings from '../components/Settings';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Animated, {
   FadeInDown, FadeInUp, FadeOutDown, LinearTransition, ZoomIn,
@@ -86,28 +86,27 @@ export default function NotesScreen() {
     finally { setRefreshing(false); }
   }, []);
 
-  const handleTaskToggle = async (noteId: string, taskId: string) => {
+  const handleTaskToggle = useCallback(async (noteId: string, taskId: string) => {
     const noteToUpdate = notes.find(n => n.id === noteId);
     if (!noteToUpdate?.tasks) return;
     const updatedTasks = noteToUpdate.tasks.map(t =>
       t.id === taskId ? { ...t, completed: !t.completed } : t
     );
     const updatedNote = { ...noteToUpdate, tasks: updatedTasks, lastModified: new Date().toISOString() };
-    const success = await updateNote(updatedNote);
-    if (success) setNotes(notes.map(n => n.id === noteId ? updatedNote : n));
-  };
+    await updateNote(updatedNote);
+  }, [notes]);
 
   const clearSelection = () => {
     setSelectedIds([]);
     setIsSelectionMode(false);
   };
 
-  const handleLongPress = (id: string) => {
+  const handleLongPress = useCallback((id: string) => {
     setIsSelectionMode(true);
     setSelectedIds([id]);
-  };
+  }, []);
 
-  const handleCardPress = (item: Note) => {
+  const handleCardPress = useCallback((item: Note) => {
     if (isSelectionMode) {
       setSelectedIds(prev =>
         prev.includes(item.id) ? prev.filter(i => i !== item.id) : [...prev, item.id]
@@ -115,7 +114,7 @@ export default function NotesScreen() {
     } else {
       router.push(item.tasks ? `/edit/todo/${item.id}` : `/note/${item.id}`);
     }
-  };
+  }, [isSelectionMode, router]);
 
   const allSelectedPinned = selectedIds.length > 0 &&
     selectedIds.every(id => notes.find(n => n.id === id)?.pinned);
@@ -151,12 +150,24 @@ export default function NotesScreen() {
     loadStoredNotes();
   };
 
-  const filteredNotes = notes
-    .filter(note => {
-      const q = searchQuery.toLowerCase();
-      return note.title.toLowerCase().includes(q) || note.content.toLowerCase().includes(q);
-    })
-    .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+  const { orderedNotes, listCount } = useMemo(() => {
+    const pinned: Note[] = [];
+    const unpinned: Note[] = [];
+    let listCount = 0;
+    for (const note of notes) {
+      (note.pinned ? pinned : unpinned).push(note);
+      if (note.tasks) listCount++;
+    }
+    return { orderedNotes: pinned.concat(unpinned), listCount };
+  }, [notes]);
+  const noteCount = notes.length - listCount;
+  const filteredNotes = useMemo(() => {
+    const query = searchQuery.toLowerCase();
+    if (!query) return orderedNotes;
+    return orderedNotes.filter(note =>
+      note.title.toLowerCase().includes(query) || note.content.toLowerCase().includes(query)
+    );
+  }, [orderedNotes, searchQuery]);
 
   const handleFabPressIn = () => { fabScale.value = withSpring(0.88); };
   const handleFabPressOut = () => { fabScale.value = withSpring(1); };
@@ -194,11 +205,11 @@ export default function NotesScreen() {
         {/* Stats pill */}
         <Animated.View entering={FadeInDown.delay(150).duration(600)} style={styles.statsPill}>
           <Ionicons name="document-text" size={14} color={colors.accent} />
-          <Text style={styles.statsText}>{notes.filter(n => !n.tasks).length} note{notes.filter(n => !n.tasks).length !== 1 ? 's' : ''}</Text>
+          <Text style={styles.statsText}>{noteCount} note{noteCount !== 1 ? 's' : ''}</Text>
           <View style={styles.statsDivider} />
           <Ionicons name="checkmark-circle" size={14} color={colors.accentSecondary} />
           <Text style={styles.statsText}>
-            {notes.filter(n => n.tasks).length} list{notes.filter(n => n.tasks).length !== 1 ? 's' : ''}
+            {listCount} list{listCount !== 1 ? 's' : ''}
           </Text>
         </Animated.View>
       </Animated.View>
@@ -211,8 +222,8 @@ export default function NotesScreen() {
           <NoteCard
             note={item}
             index={index}
-            onPress={() => handleCardPress(item)}
-            onLongPress={() => handleLongPress(item.id)}
+            onPress={handleCardPress}
+            onLongPress={handleLongPress}
             isSelectionMode={isSelectionMode}
             isSelected={selectedIds.includes(item.id)}
             onTaskToggle={handleTaskToggle}

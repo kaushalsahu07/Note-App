@@ -1,7 +1,7 @@
 import { CustomAlert as Alert } from './CustomAlert';
 import React, { useMemo, useState, useEffect } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Platform } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import Constants from 'expo-constants';
 import { createBackup, restoreFromBackup } from '../utils/backupRestore';
 import {
@@ -25,12 +25,11 @@ interface SettingRowProps {
   label: string;
   description?: string;
   onPress: () => void;
-  index?: number;
+  styles: ReturnType<typeof makeStyles>;
   colors: typeof Colors.dark;
 }
 
-function SettingRow({ icon, iconColor, label, description, onPress, colors }: SettingRowProps) {
-  const styles = useMemo(() => makeStyles(colors), [colors]);
+function SettingRow({ icon, iconColor, label, description, onPress, colors, styles }: SettingRowProps) {
   return (
     <TouchableOpacity style={styles.settingRow} onPress={onPress} activeOpacity={0.75}>
       <View style={[styles.rowIcon, { backgroundColor: `${iconColor}18` }]}>
@@ -301,7 +300,7 @@ export default function Settings({ onClose }: { onClose: () => void }) {
                 label="Change Passphrase"
                 description="Update your master passphrase"
                 onPress={handleChangePassphrase}
-                colors={colors}
+                colors={colors} styles={styles}
               />
               <View style={styles.separator} />
               <SettingRow
@@ -310,7 +309,7 @@ export default function Settings({ onClose }: { onClose: () => void }) {
                 label="Disable E2EE"
                 description="Decrypt and remove encryption"
                 onPress={handleDisableE2EE}
-                colors={colors}
+                colors={colors} styles={styles}
               />
             </>
           ) : (
@@ -320,7 +319,7 @@ export default function Settings({ onClose }: { onClose: () => void }) {
               label="Enable E2EE"
               description="Encrypt all notes & passwords"
               onPress={handleEnableE2EE}
-              colors={colors}
+              colors={colors} styles={styles}
             />
           )}
         </View>
@@ -334,7 +333,7 @@ export default function Settings({ onClose }: { onClose: () => void }) {
             label="Cloud Sync"
             description={syncLoggedIn ? syncStatusText : 'Sign in to sync your data'}
             onPress={() => setCloudSyncDialogVisible(true)}
-            colors={colors}
+            colors={colors} styles={styles}
           />
           {syncLoggedIn && autoSyncText ? (
             <>
@@ -364,7 +363,7 @@ export default function Settings({ onClose }: { onClose: () => void }) {
             label="Create Backup"
             description={e2eeEnabled ? 'Export notes (choose format)' : 'Export your notes to a file'}
             onPress={handleBackup}
-            colors={colors}
+            colors={colors} styles={styles}
           />
           <View style={styles.separator} />
           <SettingRow
@@ -373,7 +372,7 @@ export default function Settings({ onClose }: { onClose: () => void }) {
             label="Restore Data"
             description="Import notes from a backup file"
             onPress={handleRestore}
-            colors={colors}
+            colors={colors} styles={styles}
           />
         </View>
 

@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { TextInput, StyleSheet } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { Colors } from '../constants/Colors';
 import { useTheme } from '../context/ThemeContext';
 import Animated, {

@@ -38,6 +38,7 @@ export interface SavedPassword {
   date: string;
   noteId?: string;
   category?: string;
+  lastModified?: string;
 }
 
 // ─── Session key (in-memory only — never persisted) ──────────────────
@@ -95,23 +96,11 @@ export async function setupE2EE(passphrase: string): Promise<boolean> {
 
     // Store passphrase hash for future verification
     const hash = await hashPassphrase(passphrase);
-    await AsyncStorage.setItem(E2EE_PASSPHRASE_HASH_KEY, hash);
-
-    // Encrypt existing notes
-    const notesJson = await AsyncStorage.getItem(NOTES_KEY);
-    if (notesJson) {
-      const encrypted = await encrypt(notesJson, passphrase);
-      await AsyncStorage.setItem(NOTES_KEY, encrypted);
+    const changes: [string, string][] = [[E2EE_PASSPHRASE_HASH_KEY, hash], [E2EE_ENABLED_KEY, 'true']];
+    for (const [key, value] of await AsyncStorage.multiGet([NOTES_KEY, PASSWORDS_KEY])) {
+      if (value !== null) changes.push([key, await encrypt(value, passphrase)]);
     }
-
-    // Encrypt existing passwords
-    const passwordsJson = await AsyncStorage.getItem(PASSWORDS_KEY);
-    if (passwordsJson) {
-      const encrypted = await encrypt(passwordsJson, passphrase);
-      await AsyncStorage.setItem(PASSWORDS_KEY, encrypted);
-    }
-
-    await AsyncStorage.setItem(E2EE_ENABLED_KEY, 'true');
+    await AsyncStorage.multiSet(changes);
     _sessionPassphrase = passphrase;
     // Invalidate caches — data format changed
     _notesCache = null;
@@ -185,19 +174,10 @@ export async function changeE2EEPassphrase(
       passwordsPlain = passwordsRaw;
     }
 
-    // Re-encrypt with new passphrase
-    if (notesPlain) {
-      const encrypted = await encrypt(notesPlain, newPassphrase);
-      await AsyncStorage.setItem(NOTES_KEY, encrypted);
-    }
-    if (passwordsPlain) {
-      const encrypted = await encrypt(passwordsPlain, newPassphrase);
-      await AsyncStorage.setItem(PASSWORDS_KEY, encrypted);
-    }
-
-    // Update stored hash
-    const newHash = await hashPassphrase(newPassphrase);
-    await AsyncStorage.setItem(E2EE_PASSPHRASE_HASH_KEY, newHash);
+    const changes: [string, string][] = [[E2EE_PASSPHRASE_HASH_KEY, await hashPassphrase(newPassphrase)]];
+    if (notesPlain !== null) changes.push([NOTES_KEY, await encrypt(notesPlain, newPassphrase)]);
+    if (passwordsPlain !== null) changes.push([PASSWORDS_KEY, await encrypt(passwordsPlain, newPassphrase)]);
+    await AsyncStorage.multiSet(changes);
     _sessionPassphrase = newPassphrase;
     _notesCache = null;
     _passwordsCache = null;
@@ -278,7 +258,7 @@ export async function loadRawPasswords(): Promise<SavedPassword[]> {
   return _passwordsCache!;
 }
 
-async function saveRawPasswords(passwords: SavedPassword[]): Promise<void> {
+export async function saveRawPasswords(passwords: SavedPassword[]): Promise<void> {
   // Update in-memory cache immediately
   _passwordsCache = passwords;
 
@@ -325,26 +305,13 @@ export async function replaceAllNotesAndPasswords(
   notes: Note[],
   passwords: SavedPassword[] = []
 ): Promise<void> {
-  // Update in-memory caches immediately so any synchronous read gets new data
-  _notesCache = [...notes];
-  _passwordsCache = [...passwords];
-
   const enabled = await isE2EEEnabled();
   const passphrase = getSessionPassphrase();
-
-  if (enabled && passphrase) {
-    const encNotes = await encrypt(JSON.stringify(notes), passphrase);
-    const encPasswords = await encrypt(JSON.stringify(passwords), passphrase);
-    await Promise.all([
-      AsyncStorage.setItem(NOTES_KEY, encNotes),
-      AsyncStorage.setItem(PASSWORDS_KEY, encPasswords),
-    ]);
-  } else {
-    await Promise.all([
-      AsyncStorage.setItem(NOTES_KEY, JSON.stringify(notes)),
-      AsyncStorage.setItem(PASSWORDS_KEY, JSON.stringify(passwords)),
-    ]);
-  }
+  if (enabled && !passphrase) throw new Error('Unlock the vault before restoring.');
+  const encode = async (value: unknown) => enabled ? encrypt(JSON.stringify(value), passphrase!) : JSON.stringify(value);
+  await AsyncStorage.multiSet([[NOTES_KEY, await encode(notes)], [PASSWORDS_KEY, await encode(passwords)]]);
+  _notesCache = [...notes];
+  _passwordsCache = [...passwords];
 
   // Notify UI listener immediately
   notesChangeCallback?.(notes.filter(n => !n.archived));
@@ -373,7 +340,7 @@ export async function saveNote(note: Note) {
     const existingNotes = await loadRawNotes();
     const updatedNotes = [note, ...existingNotes];
     await saveRawNotes(updatedNotes);
-    console.log('Note saved successfully:', note);
+
     notesChangeCallback?.(updatedNotes.filter(n => !n.archived));
     return true;
   } catch (error) {
@@ -416,14 +383,15 @@ export async function deleteNote(id: string): Promise<boolean> {
 export async function deleteNotes(ids: string[]): Promise<boolean> {
   try {
     if (ids.length === 0) return true;
+    const selected = new Set(ids);
     const notes = await loadRawNotes();
-    const updatedNotes = notes.filter(note => !ids.includes(note.id));
+    const updatedNotes = notes.filter(note => !selected.has(note.id));
     await saveRawNotes(updatedNotes);
     // Remove linked note passwords from the password manager
     const passwords = await loadRawPasswords();
     if (passwords.length > 0) {
-      const filteredPasswords = passwords.filter(p => !p.noteId || !ids.includes(p.noteId));
-      await saveRawPasswords(filteredPasswords);
+      const filteredPasswords = passwords.filter(p => !p.noteId || !selected.has(p.noteId));
+      if (filteredPasswords.length !== passwords.length) await saveRawPasswords(filteredPasswords);
     }
     console.log('Notes deleted:', ids);
     notesChangeCallback?.(updatedNotes.filter(n => !n.archived));
@@ -457,10 +425,11 @@ export async function togglePinNote(id: string): Promise<boolean> {
 export async function togglePinNotes(ids: string[]): Promise<boolean> {
   try {
     if (ids.length === 0) return true;
+    const selected = new Set(ids);
     const notes = await loadRawNotes();
-    const allPinned = ids.every(id => notes.find(n => n.id === id)?.pinned);
+    const allPinned = notes.reduce((count, note) => count + (selected.has(note.id) && note.pinned ? 1 : 0), 0) === selected.size;
     const updatedNotes = notes.map(note =>
-      ids.includes(note.id) ? { ...note, pinned: !allPinned } : note
+      selected.has(note.id) ? { ...note, pinned: !allPinned, lastModified: new Date().toISOString() } : note
     );
     await saveRawNotes(updatedNotes);
     notesChangeCallback?.(updatedNotes.filter(n => !n.archived));
@@ -476,9 +445,10 @@ export async function togglePinNotes(ids: string[]): Promise<boolean> {
 export async function archiveNotes(ids: string[]): Promise<boolean> {
   try {
     if (ids.length === 0) return true;
+    const selected = new Set(ids);
     const notes = await loadRawNotes();
     const updatedNotes = notes.map(note =>
-      ids.includes(note.id)
+      selected.has(note.id)
         ? { ...note, archived: true, pinned: false, lastModified: new Date().toISOString() }
         : note
     );
@@ -496,9 +466,10 @@ export async function archiveNotes(ids: string[]): Promise<boolean> {
 export async function unarchiveNotes(ids: string[]): Promise<boolean> {
   try {
     if (ids.length === 0) return true;
+    const selected = new Set(ids);
     const notes = await loadRawNotes();
     const updatedNotes = notes.map(note =>
-      ids.includes(note.id)
+      selected.has(note.id)
         ? { ...note, archived: false, lastModified: new Date().toISOString() }
         : note
     );
@@ -535,13 +506,14 @@ export async function upsertNotePasswordInManager(
     if (existing !== -1) {
       passwords[existing] = {
         ...passwords[existing],
+        lastModified: new Date().toISOString(),
         title: noteTitle,
         password,
         date: new Date().toLocaleDateString(),
       };
     } else {
       passwords = [
-        { id: Date.now().toString(), title: noteTitle, password, date: new Date().toLocaleDateString(), noteId, category: 'Note' },
+        { id: Date.now().toString(), title: noteTitle, password, date: new Date().toLocaleDateString(), noteId, category: 'Note', lastModified: new Date().toISOString() },
         ...passwords,
       ];
     }

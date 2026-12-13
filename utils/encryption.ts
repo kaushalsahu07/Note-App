@@ -1,8 +1,8 @@
+import { scryptAsync } from '@noble/hashes/scrypt';
 import * as Crypto from 'expo-crypto';
 
 // ─── Constants ───────────────────────────────────────────────────────
 const E2EE_PREFIX = 'e2ee:v1:';
-const IV_LENGTH = 16;  // 128 bits
 const SALT_LENGTH = 16;
 
 // ─── Session key cache ───────────────────────────────────────────────
@@ -28,6 +28,7 @@ export async function precomputeSessionKey(passphrase: string): Promise<void> {
 
 /** Clear the cached key (on logout / disable E2EE) */
 export function clearSessionKey() {
+  cachedV2 = null;
   _cachedKey = null;
   _cachedPassphrase = null;
 }
@@ -225,23 +226,22 @@ async function decryptBytes(ciphertext: Uint8Array, key: Uint8Array, iv: Uint8Ar
  * Uses the cached session key if available (instant).
  * Returns: `e2ee:v1:<iv_b64>:<hmac_hex>:<ciphertext_b64>`
  */
+let cachedV2: { passphrase: string; salt: string; key: Crypto.AESEncryptionKey } | null = null;
+
+async function deriveV2(passphrase: string, salt: string) {
+  if (cachedV2?.passphrase === passphrase && cachedV2.salt === salt) return cachedV2.key;
+  const bytes = await scryptAsync(passphrase, fromBase64(salt), { N: 32768, r: 8, p: 1, dkLen: 32 });
+  const key = await Crypto.AESEncryptionKey.import(bytes);
+  bytes.fill(0);
+  cachedV2 = { passphrase, salt, key };
+  return key;
+}
+
 export async function encrypt(plaintext: string, passphrase: string): Promise<string> {
-  const iv = Crypto.getRandomBytes(IV_LENGTH);
-  const key = await getKey(passphrase);
-
-  const plaintextBytes = stringToBytes(plaintext);
-  const ciphertext = await encryptBytes(plaintextBytes, key, iv);
-
-  // Compute HMAC over iv + ciphertext for authentication
-  const authData = new Uint8Array(iv.length + ciphertext.length);
-  authData.set(iv);
-  authData.set(ciphertext, iv.length);
-  const hmac = await hmacSHA256(key, authData);
-
-  return E2EE_PREFIX +
-    toBase64(iv) + ':' +
-    hmac + ':' +
-    toBase64(ciphertext);
+  const salt = cachedV2?.passphrase === passphrase ? cachedV2.salt : toBase64(Crypto.getRandomBytes(16));
+  const key = await deriveV2(passphrase, salt);
+  const sealed = await Crypto.aesEncryptAsync(stringToBytes(plaintext), key);
+  return 'e2ee:v2:' + salt + ':' + await sealed.combined('base64');
 }
 
 /**
@@ -250,6 +250,11 @@ export async function encrypt(plaintext: string, passphrase: string): Promise<st
  * Throws if authentication fails or data is corrupted.
  */
 export async function decrypt(encoded: string, passphrase: string): Promise<string> {
+  if (encoded.startsWith('e2ee:v2:')) {
+    const [salt, combined] = encoded.slice(8).split(':');
+    const key = await deriveV2(passphrase, salt);
+    return bytesToString(await Crypto.aesDecryptAsync(Crypto.AESSealedData.fromCombined(combined), key));
+  }
   if (!isEncryptedData(encoded)) {
     throw new Error('Data is not in E2EE format');
   }
@@ -300,7 +305,7 @@ export async function decryptObject<T>(encrypted: string, passphrase: string): P
  * Check if a value looks like E2EE-encrypted data.
  */
 export function isEncryptedData(data: unknown): boolean {
-  return typeof data === 'string' && data.startsWith(E2EE_PREFIX);
+  return typeof data === 'string' && (data.startsWith(E2EE_PREFIX) || data.startsWith('e2ee:v2:'));
 }
 
 /**
@@ -308,6 +313,10 @@ export function isEncryptedData(data: unknown): boolean {
  * Uses double SHA-256 with a fixed domain separator.
  */
 export async function hashPassphrase(passphrase: string): Promise<string> {
+  return encrypt('vault-verifier', passphrase);
+}
+
+async function legacyPassphraseHash(passphrase: string) {
   const first = await Crypto.digestStringAsync(
     Crypto.CryptoDigestAlgorithm.SHA256,
     'e2ee-verify:' + passphrase
@@ -322,6 +331,10 @@ export async function hashPassphrase(passphrase: string): Promise<string> {
  * Verify a passphrase against a stored hash.
  */
 export async function verifyPassphraseHash(passphrase: string, storedHash: string): Promise<boolean> {
-  const computed = await hashPassphrase(passphrase);
+  if (storedHash.startsWith('e2ee:v2:')) {
+    try { return await decrypt(storedHash, passphrase) === 'vault-verifier'; }
+    catch { return false; }
+  }
+  const computed = await legacyPassphraseHash(passphrase);
   return computed === storedHash;
 }

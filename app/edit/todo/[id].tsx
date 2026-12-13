@@ -3,7 +3,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { TextInput, TouchableOpacity, Text, StyleSheet, KeyboardAvoidingView, Platform } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { loadAllNotes, updateNote, Note, TodoItem } from '../../../utils/storage';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import TodoList from '../../../components/TodoList';
 import Animated, { FadeInDown, useSharedValue, useAnimatedStyle, withSpring } from 'react-native-reanimated';
 import { Colors, NOTE_ACCENT_COLORS } from '../../../constants/Colors';

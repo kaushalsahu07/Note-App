@@ -12,11 +12,14 @@ const rateLimit = require('express-rate-limit');
 // ─── Config ──────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 3001;
 const MONGODB_URI = process.env.MONGODB_URI;
-const JWT_SECRET = process.env.JWT_SECRET || 'change-me-in-production';
+const JWT_SECRET = process.env.JWT_SECRET;
 const MAX_PAYLOAD_MB = parseInt(process.env.MAX_PAYLOAD_MB || '8', 10);
 const BCRYPT_ROUNDS = 10;
 const JWT_EXPIRY = '30d';
 
+if (!JWT_SECRET || JWT_SECRET === 'change-me-in-production') {
+  throw new Error('Configure JWT_SECRET before starting the sync server.');
+}
 if (!MONGODB_URI) {
   console.error('❌ MONGODB_URI is required. Copy .env.example to .env and fill it in.');
   process.exit(1);
@@ -207,15 +210,20 @@ app.post('/api/auth/login', async (req, res) => {
 // ─── Sync Routes ─────────────────────────────────────────────────────
 
 // POST /api/sync/push — upload encrypted data blob
-app.post('/api/sync/push', authMiddleware, async (req, res) => {
+app.post('/api/sync/push', authMiddleware, (req, res) => res.status(426).json({ error: 'Update the app before uploading.' }));
+app.post('/api/sync/v2/push', authMiddleware, async (req, res) => {
   try {
     const { data, checksum } = req.body;
 
-    if (!data || !checksum) {
+    const { previous } = req.body;
+    if (typeof data !== 'string' || !/^cloud:v2:[A-Za-z0-9+/]+=*$/.test(data) ||
+        !(previous === null || (typeof previous === 'string' && /^[a-f0-9]{64}$/.test(previous))) ||
+        checksum !== crypto.createHash('sha256').update(data).digest('hex')) {
       return res.status(400).json({ error: 'Data and checksum are required' });
     }
 
-    const sizeBytes = Buffer.byteLength(data, 'utf8');
+    const ciphertext = Buffer.from(data.slice(9), 'base64');
+    const sizeBytes = ciphertext.length;
 
     // Size check (free tier guard)
     const maxBytes = MAX_PAYLOAD_MB * 1024 * 1024;
@@ -229,11 +237,11 @@ app.post('/api/sync/push', authMiddleware, async (req, res) => {
 
     const now = new Date().toISOString();
 
-    await db.collection('sync_data').updateOne(
-      { userId: req.userId },
+    const result = await db.collection('sync_data').updateOne(
+      { userId: req.userId, checksum: previous },
       {
         $set: {
-          data,
+          data: ciphertext,
           checksum,
           updatedAt: now,
           sizeBytes,
@@ -243,15 +251,17 @@ app.post('/api/sync/push', authMiddleware, async (req, res) => {
           createdAt: now,
         },
       },
-      { upsert: true }
+      { upsert: previous === null }
     );
 
+    if (!result.matchedCount && !result.upsertedCount) return res.status(409).json({error: 'Cloud data changed. Restore and retry.'});
     res.json({
       message: 'Sync successful',
       updatedAt: now,
       sizeBytes,
     });
   } catch (err) {
+    if (err.code === 11000) return res.status(409).json({error: 'Cloud data changed. Restore and retry.'});
     console.error('Push error:', err);
     res.status(500).json({ error: 'Sync push failed' });
   }
@@ -267,7 +277,7 @@ app.post('/api/sync/pull', authMiddleware, async (req, res) => {
     }
 
     res.json({
-      data: syncDoc.data,
+      data: typeof syncDoc.data === 'string' ? syncDoc.data : 'cloud:v2:' + syncDoc.data.toString('base64'),
       checksum: syncDoc.checksum,
       updatedAt: syncDoc.updatedAt,
       sizeBytes: syncDoc.sizeBytes,
@@ -292,6 +302,7 @@ app.get('/api/sync/status', authMiddleware, async (req, res) => {
 
     res.json({
       exists: true,
+      checksum: syncDoc.checksum,
       updatedAt: syncDoc.updatedAt,
       sizeBytes: syncDoc.sizeBytes,
     });

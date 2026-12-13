@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Pressable } from 'react-native';
 import { Note } from '../utils/storage';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import Animated, {
   FadeInDown,
   useAnimatedStyle, useSharedValue,
@@ -12,15 +12,15 @@ import { useTheme } from '../context/ThemeContext';
 
 interface NoteCardProps {
   note: Note;
-  onPress: () => void;
-  onLongPress?: () => void;
+  onPress: (note: Note) => void;
+  onLongPress?: (id: string) => void;
   isSelected?: boolean;
   isSelectionMode?: boolean;
   onTaskToggle?: (noteId: string, taskId: string) => void;
   index?: number;
 }
 
-export default function NoteCard({
+function NoteCard({
   note, onPress, onLongPress,
   isSelected = false, isSelectionMode = false,
   onTaskToggle, index = 0,
@@ -29,7 +29,6 @@ export default function NoteCard({
   const styles = useMemo(() => makeStyles(colors), [colors]);
   // ─── Animation values ──────────────────────────────────────
   const scale = useSharedValue(1);
-  const glow = useSharedValue(0);
 
   const cardAnimStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
@@ -37,11 +36,9 @@ export default function NoteCard({
 
   const handlePressIn = () => {
     scale.value = withTiming(0.94, { duration: 150 });
-    glow.value = withTiming(1, { duration: 150 });
   };
   const handlePressOut = () => {
     scale.value = withTiming(1, { duration: 200 });
-    glow.value = withTiming(0, { duration: 300 });
   };
 
   // ─── Colors ────────────────────────────────────────────────
@@ -62,16 +59,15 @@ export default function NoteCard({
   const allDone = totalCount > 0 && completedCount === totalCount;
 
   // ─── Word / char count for notes ───────────────────────────
-  const wordCount = note.content
+  const wordCount = useMemo(() => note.content
     ? note.content.trim().split(/\s+/).filter(Boolean).length
-    : 0;
+    : 0, [note.content]);
 
   return (
     <Animated.View
-      entering={FadeInDown.delay(index * 70).duration(480)}
+      entering={FadeInDown.delay(Math.min(index, 5) * 70).duration(480)}
       style={styles.wrapper}
     >
-      {/* Scale + glow layer — separate from layout animation */}
       <Animated.View style={[cardAnimStyle, { borderRadius: 20, flex: 1 }]}>
         <Pressable
           style={[
@@ -80,10 +76,10 @@ export default function NoteCard({
             isSelected && styles.selectedCard,
             note.pinned && styles.pinnedCard,
           ]}
-          onPress={onPress}
+          onPress={() => onPress(note)}
           onPressIn={handlePressIn}
           onPressOut={handlePressOut}
-          onLongPress={onLongPress}
+          onLongPress={() => onLongPress?.(note.id)}
           delayLongPress={350}
         >
           {/* Solid base + subtle color tint overlay */}
@@ -114,8 +110,6 @@ export default function NoteCard({
               )}
             </View>
 
-            {/* Delete icon + pin button (always visible, small) */}
-            {!isSelectionMode && null}
 
             {/* Selection checkbox */}
             {isSelectionMode && (
@@ -219,6 +213,8 @@ export default function NoteCard({
     </Animated.View>
   );
 }
+
+export default React.memo(NoteCard);
 
 type ThemeColors = typeof Colors.dark;
 

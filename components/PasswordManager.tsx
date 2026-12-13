@@ -1,15 +1,15 @@
 import { CustomAlert as Alert } from './CustomAlert';
 import React, { useState, useEffect, useMemo } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Modal, FlatList, TextInput, Keyboard, ScrollView } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as LocalAuthentication from 'expo-local-authentication';
 import Animated, { FadeInDown, ZoomIn } from 'react-native-reanimated';
 import { Colors } from '../constants/Colors';
 import { useTheme } from '../context/ThemeContext';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { isE2EEEnabled, getSessionPassphrase } from '../utils/storage';
-import { encrypt, decrypt, isEncryptedData } from '../utils/encryption';
+import { saveRawPasswords, getSessionPassphrase } from '../utils/storage';
+import { decrypt, isEncryptedData } from '../utils/encryption';
 
 // ─── Types ──────────────────────────────────────────────────────────
 interface SavedPassword {
@@ -123,15 +123,7 @@ export default function PasswordManager() {
   };
 
   const persist = async (list: SavedPassword[]) => {
-    const json = JSON.stringify(list);
-    const enabled = await isE2EEEnabled();
-    const pw = getSessionPassphrase();
-    if (enabled && pw) {
-      const encrypted = await encrypt(json, pw);
-      await AsyncStorage.setItem(PASSWORDS_KEY, encrypted);
-    } else {
-      await AsyncStorage.setItem(PASSWORDS_KEY, json);
-    }
+    await saveRawPasswords(list);
     setPasswords(list);
   };
 

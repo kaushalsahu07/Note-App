@@ -3,10 +3,11 @@ import React, { useMemo, useRef } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Modal, TextInput, BackHandler, KeyboardAvoidingView, ScrollView, Keyboard } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { useState, useEffect, useCallback } from 'react';
+import SearchBar from '../components/SearchBar';
 import NotebookGrid from '../components/NotebookGrid';
 import { LabelDialog } from '../components/NoteLabels';
 import {
-  loadNotes, togglePinNotes, Note, deleteNotes, updateNote, setNotesChangeListener,
+  matchesNoteSearch, loadNotes, togglePinNotes, Note, deleteNotes, updateNote, setNotesChangeListener,
   archiveNotes, loadNoteLabelCatalog, noteLabelKey, isE2EEEnabled, getSessionPassphrase,
 } from '../utils/storage';
 import Settings from '../components/Settings';
@@ -33,6 +34,7 @@ export default function NotesScreen() {
   const styles = useMemo(() => makeStyles(colors, top, bottom, fontsLoaded), [colors, top, bottom, fontsLoaded]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [filter, setFilter] = useState<NoteFilter>('All');
+  const [query, setQuery] = useState('');
   const [labelCatalog, setLabelCatalog] = useState<string[]>([]);
   const [showLabelDialog, setShowLabelDialog] = useState(false);
   const filterScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -198,12 +200,14 @@ export default function NotesScreen() {
   }, [notes, labelCatalog]);
 
   const selectedLabelKey = filter.startsWith('label:') ? filter.slice('label:'.length) : null;
+  const search = query.trim().toLowerCase();
   const filteredNotes = useMemo(() => orderedNotes.filter(note => {
+    if (search && !matchesNoteSearch(note, search)) return false;
     if (filter === 'Pinned') return note.pinned;
     if (filter === 'Lists') return !!note.tasks;
     if (selectedLabelKey === null) return true;
     return !note.isPasswordProtected && note.labels?.some(label => noteLabelKey(label) === selectedLabelKey);
-  }), [orderedNotes, filter, selectedLabelKey]);
+  }), [orderedNotes, filter, selectedLabelKey, search]);
 
   const handleLabelCreated = (label: string) => {
     const key = noteLabelKey(label);
@@ -281,6 +285,8 @@ export default function NotesScreen() {
           </View>
 
           <Text accessibilityRole="header" style={styles.heading}>My Notes</Text>
+          <SearchBar value={query} onChangeText={setQuery} palette={colors} placeholder="Search notes and tasks"
+            fontFamily={fontsLoaded ? 'DMSans_400Regular' : undefined} />
           <View style={styles.filterRow}>
             <ScrollView
               ref={filterScrollRef}
@@ -325,10 +331,10 @@ export default function NotesScreen() {
                 <Ionicons name="journal-outline" size={26} color={colors.accent} />
               </View>
               <Text style={styles.emptyTitle}>
-                {selectedLabelKey !== null ? 'No items with this label' : filter === 'All' ? 'No notes yet' : filter === 'Pinned' ? 'No pinned notes yet' : 'No lists yet'}
+                {search ? 'No matches' : selectedLabelKey !== null ? 'No items with this label' : filter === 'All' ? 'No notes yet' : filter === 'Pinned' ? 'No pinned notes yet' : 'No lists yet'}
               </Text>
               <Text style={styles.emptySubtitle}>
-                {selectedLabelKey !== null ? 'Add this label when creating or editing a note or list.' : filter === 'Pinned' ? 'Touch and hold a note to pin it.' : 'Tap New to create a note or list.'}
+                {search ? 'Try another search or filter.' : selectedLabelKey !== null ? 'Add this label when creating or editing a note or list.' : filter === 'Pinned' ? 'Touch and hold a note to pin it.' : 'Tap New to create a note or list.'}
               </Text>
             </Animated.View>
           }

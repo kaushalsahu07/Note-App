@@ -1,3 +1,4 @@
+import { generateId } from '../utils/storage';
 import React, { useState, useMemo } from 'react';
 import { View, Text, TextInput, TouchableOpacity, FlatList, StyleSheet } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -22,7 +23,7 @@ export default function TodoList({ tasks, onTasksChange, colors, fontsLoaded }: 
   const addTask = () => {
     if (!newTaskText.trim()) return;
     const newTask: TodoItem = {
-      id: Date.now().toString(),
+      id: generateId(),
       text: newTaskText.trim(),
       completed: false,
     };
@@ -44,12 +45,13 @@ export default function TodoList({ tasks, onTasksChange, colors, fontsLoaded }: 
   };
 
   const saveEdit = () => {
-    if (!editingTaskId || !editingText.trim()) return;
+    if (!editingTaskId) return;
+    setEditingTaskId(null);
+    setEditingText('');
+    if (!editingText.trim()) return;
     onTasksChange(tasks.map(t =>
       t.id === editingTaskId ? { ...t, text: editingText.trim() } : t
     ));
-    setEditingTaskId(null);
-    setEditingText('');
   };
 
   const renderItem = ({ item }: { item: TodoItem }) => (

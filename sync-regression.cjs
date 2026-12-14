@@ -7,6 +7,7 @@ const legacy = 'e2ee:v1:PVLsaGRPMhcyFIzbp1TeiA==:ef8fc96dd989ffd5173f0c56ed4fd69
 const hash = value => createHash('sha256').update(value).digest('hex');
 let aesDecryptCalls = 0;
 const expo = {
+  randomUUID: () => { throw new Error('Unavailable'); },
   CryptoDigestAlgorithm: { SHA256: 'sha256' },
   getRandomBytes: randomBytes,
   digestStringAsync: async (_, s) => hash(s),
@@ -92,6 +93,9 @@ function load(file, mocks = {}) {
     'react-native': { Platform: { OS: 'android' } },
     './encryption': encryption,
   });
+  assert.equal(new Set(Array.from({ length: 1000 }, vaultStore.generateId)).size, 1000);
+  expo.randomUUID = require('node:crypto').randomUUID;
+  assert.match(vaultStore.generateId(), /^[a-f0-9-]{36}$/);
   const webConfig = load('utils/syncConfig.ts', {
     '@react-native-async-storage/async-storage': storage,
     'expo-secure-store': {},

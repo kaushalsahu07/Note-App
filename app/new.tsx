@@ -1,3 +1,4 @@
+import { generateId } from '../utils/storage';
 import { CustomAlert as Alert } from '../components/CustomAlert';
 import React, { useState, useMemo, useRef, useCallback } from 'react';
 import { View, TextInput, TouchableOpacity, Text, StyleSheet, KeyboardAvoidingView, Platform } from 'react-native';
@@ -42,7 +43,7 @@ export default function NewNoteScreen() {
         setIsSaving(true);
         try {
             const newNote = {
-                id: Date.now().toString(),
+                id: generateId(),
                 title: title.trim(),
                 content: contentRef.current.trim(),
                 labels,
@@ -74,7 +75,7 @@ export default function NewNoteScreen() {
     return (
         <KeyboardAvoidingView
             style={styles.container}
-            behavior={Platform.OS === 'ios' ? 'padding' : 'padding'}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
             <StatusBar style={isDark ? 'light' : 'dark'} />
 

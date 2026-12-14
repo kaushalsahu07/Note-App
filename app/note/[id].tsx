@@ -240,7 +240,7 @@ export default function NoteViewScreen() {
       return;
     }
 
-    const hasChanges = title !== originalNote?.title || contentRef.current !== originalNote?.content ||
+    const hasChanges = title.trim() !== originalNote?.title.trim() || contentRef.current.trim() !== originalNote?.content.trim() ||
       JSON.stringify(labels) !== JSON.stringify(originalNote?.labels ?? []);
     if (isEditing && hasChanges) {
       Alert.alert('Discard Changes', 'Are you sure?', [
@@ -280,7 +280,7 @@ export default function NoteViewScreen() {
   return (
     <KeyboardAvoidingView
       style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'padding'}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <StatusBar style={isDark ? 'light' : 'dark'} />
 
@@ -288,7 +288,7 @@ export default function NoteViewScreen() {
       <View style={styles.header}>
         <TouchableOpacity style={styles.backBtn} onPress={handleBack} activeOpacity={0.8}>
           <Ionicons name="chevron-back" size={20} color={colors.icon} />
-          <Text style={styles.backText}>{isContentFocused ? 'Done' : 'Notes'}</Text>
+          <Text style={styles.backText}>{isContentFocused ? 'Finish typing' : 'Notes'}</Text>
         </TouchableOpacity>
 
         <View style={styles.headerRight}>

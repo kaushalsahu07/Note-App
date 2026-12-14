@@ -1,3 +1,4 @@
+import { generateId } from '../utils/storage';
 import { CustomAlert as Alert } from './CustomAlert';
 import React, { useState, useEffect, useMemo } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Modal, FlatList, TextInput, Keyboard, ScrollView } from 'react-native';
@@ -121,7 +122,7 @@ export default function PasswordManager({ renderTrigger }: PasswordManagerProps)
       return;
     }
     const entry: SavedPassword = {
-      id: Date.now().toString(),
+      id: generateId(),
       title: newTitle.trim(),
       password: newPassword.trim(),
       date: new Date().toLocaleDateString(),

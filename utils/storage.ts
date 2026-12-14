@@ -16,6 +16,15 @@ const E2EE_ENABLED_KEY = '@e2ee_enabled';
 const E2EE_PASSPHRASE_HASH_KEY = '@e2ee_passphrase_hash';
 const E2EE_FAST_VERIFIER_KEY = 'e2ee_fast_verifier';
 
+let idSequence = 0;
+export function generateId(): string {
+  try {
+    return Crypto.randomUUID();
+  } catch {
+    return Date.now().toString(36) + '-' + (++idSequence).toString(36) + '-' + Math.random().toString(36).slice(2);
+  }
+}
+
 export interface TodoItem {
   id: string;
   text: string;
@@ -705,7 +714,7 @@ export async function upsertNotePasswordInManager(
       const existing = passwords.find(item => item.noteId === noteId);
       const fields = { title: noteTitle, password, date: new Date().toLocaleDateString(), lastModified: new Date().toISOString() };
       if (existing) return passwords.map(item => item === existing ? { ...item, ...fields } : item);
-      return [{ id: Date.now().toString(), noteId, category: 'Note', ...fields }, ...passwords];
+      return [{ id: generateId(), noteId, category: 'Note', ...fields }, ...passwords];
     });
   } catch (error) {
     console.error('Error upserting note password:', error);

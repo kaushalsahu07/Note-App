@@ -51,7 +51,7 @@ export default function EditTodoScreen() {
     }
   };
 
-  const canSave = title.trim().length > 0 && tasks.length > 0;
+  const canSave = title.trim().length > 0;
 
   const handleSave = async () => {
     if (isSaving || !canSave) return;

@@ -1,3 +1,4 @@
+import { generateId } from '../utils/storage';
 import { CustomAlert as Alert } from '../components/CustomAlert';
 import React, { useState, useMemo } from 'react';
 import { View, TextInput, TouchableOpacity, Text, StyleSheet, KeyboardAvoidingView, Platform } from 'react-native';
@@ -26,7 +27,7 @@ export default function NewTodoScreen() {
     const saveBtnScale = useSharedValue(1);
     const saveBtnStyle = useAnimatedStyle(() => ({ transform: [{ scale: saveBtnScale.value }] }));
 
-    const canSave = title.trim().length > 0 && tasks.length > 0;
+    const canSave = title.trim().length > 0;
 
     const handleSave = async () => {
         if (isSaving || !canSave) return;
@@ -36,7 +37,7 @@ export default function NewTodoScreen() {
         setIsSaving(true);
         try {
             const newTodo = {
-                id: Date.now().toString(),
+                id: generateId(),
                 title: title.trim(),
                 content: '',
                 tasks,

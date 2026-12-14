@@ -537,6 +537,7 @@ function makeStyles(colors: ThemeColors, top: number, bottom: number, fontsLoade
     },
     filterRow: {
       flexDirection: 'row',
+      marginTop: 12,
       gap: 7,
       paddingBottom: 12,
     },

@@ -6,18 +6,20 @@ import { CustomAlertProvider } from '../components/CustomAlert';
 import { ThemeProvider } from '../context/ThemeContext';
 import { useNotebookTheme } from '../context/NotebookTheme';
 import E2EESetupDialog from '../components/E2EESetupDialog';
-import SplashScreen from '../components/SplashScreen';
+import * as SplashScreen from 'expo-splash-screen';
 import {
   isVaultLocked, verifyE2EEPassphrase, setSessionPassphrase,
   notifyNotesChanged, upgradeVaultEncryptionIfNeeded,
 } from '../utils/storage';
 import { startAutoSync } from '../utils/cloudSync';
 
+// Keep the native launch image until the vault check selects the first screen.
+void SplashScreen.preventAutoHideAsync().catch(console.warn);
+
 function AppStack() {
   const { colors, isDark } = useNotebookTheme();
   const [isLocked, setIsLocked] = useState(false);
   const [checkingE2EE, setCheckingE2EE] = useState(true);
-  const [splashVisible, setSplashVisible] = useState(true);
 
   useEffect(() => {
     void isVaultLocked().then(locked => {
@@ -38,10 +40,12 @@ function AppStack() {
     return true;
   };
 
+  if (checkingE2EE) return null;
+
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
+    <View onLayout={SplashScreen.hide} style={{ flex: 1, backgroundColor: colors.background }}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
-      {!checkingE2EE && !isLocked && (
+      {!isLocked && (
         <Stack
           screenOptions={{
             headerShown: false,
@@ -91,18 +95,11 @@ function AppStack() {
 
       {/* E2EE unlock dialog — shown on app start if E2EE is enabled */}
       <E2EESetupDialog
-        visible={isLocked && !checkingE2EE}
+        visible={isLocked}
         mode="unlock"
         onSubmit={handleUnlock}
       />
 
-      {/* Animated Splash Screen Overlay */}
-      {splashVisible && (
-        <SplashScreen
-          isReady={!checkingE2EE}
-          onAnimationComplete={() => setSplashVisible(false)}
-        />
-      )}
     </View>
   );
 }

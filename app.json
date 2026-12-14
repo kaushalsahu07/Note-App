@@ -20,15 +20,15 @@
         "foregroundImage": "./assets/icon.png",
         "backgroundColor": "#0B0F19"
       },
-      "permissions": [
-        "WRITE_EXTERNAL_STORAGE",
-        "READ_EXTERNAL_STORAGE"
+      "blockedPermissions": [
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.READ_EXTERNAL_STORAGE"
       ],
-      "package": "com.kaushal.notesapp",
-      "usesCleartextTraffic": true
+      "package": "com.kaushal.notesapp"
     },
     "plugins": [
       "expo-router",
+      "./plugins/withSecureTransport",
       "expo-secure-store",
       "expo-font",
       "expo-sharing",

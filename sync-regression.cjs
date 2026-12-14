@@ -30,6 +30,13 @@ function load(file, mocks = {}) {
   return exports;
 }
 (async () => {
+  const httpConfig = require('./server/httpConfig');
+  assert.deepEqual(httpConfig({}), { trustProxy: false, cors: { origin: false } });
+  assert.equal(httpConfig({ RENDER: 'true' }).trustProxy, 1);
+  assert.equal(httpConfig({ TRUST_PROXY: '2' }).trustProxy, 2);
+  assert.throws(() => httpConfig({ TRUST_PROXY: '-1' }));
+  assert.deepEqual(httpConfig({ CORS_ORIGIN: 'https://app.test, https://other.test' }).cors.origin,
+    ['https://app.test', 'https://other.test']);
   const installedModules = new Set();
   const constants = { executionEnvironment: 'standalone' };
   let nativeImports = 0;
@@ -68,6 +75,20 @@ function load(file, mocks = {}) {
     assert.equal(await pw.verifyPassword('incorrect', stored), false);
     if (stored !== 'secret') assert.equal(await pw.verifyPassword(stored, stored), false);
   }
+  let derivations = 0;
+  const testCrypto = load('utils/encryption.ts', {
+    './nativeScrypt': { nativeScrypt: async () => { derivations++; return undefined; } },
+  });
+  const seal = async () => testCrypto.cloudBackupBytes(await testCrypto.sealCloudBackup(Buffer.from('data'), 'test'));
+  const firstSeal = await seal();
+  assert.equal(Buffer.from(firstSeal.slice(0, 12)).toString(), 'NotesCloudV3');
+  await testCrypto.openPasswordBackup(firstSeal, 'test');
+  assert.equal(derivations, 1);
+  testCrypto.clearCloudKey();
+  await testCrypto.openPasswordBackup(firstSeal, 'test');
+  assert.equal(derivations, 2);
+  await assert.rejects(testCrypto.openPasswordBackup(firstSeal, 'wrong'));
+  assert.notDeepEqual(firstSeal.slice(12, 28), (await seal()).slice(12, 28));
   const original = JSON.parse(await encryption.decrypt(legacy, 'test-login'));
   assert.equal(original.notes[0].content, 'kept');
   const vault = await encryption.encrypt(JSON.stringify(original.notes), 'device');

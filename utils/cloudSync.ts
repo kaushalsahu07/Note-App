@@ -2,7 +2,7 @@ import { gzipSync, gunzipSync } from 'fflate';
 import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState, AppStateStatus, Platform } from 'react-native';
-import { cloudBackupBytes, decrypt, isEncryptedData, isPasswordBackup, openPasswordBackup, sealCloudBackup } from './encryption';
+import { clearCloudKey, cloudBackupBytes, decrypt, isEncryptedData, isPasswordBackup, openPasswordBackup, sealCloudBackup } from './encryption';
 import { LABELS_KEY, normalizeLabels, applyVaultChanges, getSessionPassphrase, isE2EEEnabled, type Note, type SavedPassword } from './storage';
 import {
   getSyncApiUrl, getAuthToken, setAuthToken, setSyncEmail,
@@ -279,6 +279,7 @@ export async function register(email: string, password: string): Promise<{ succe
 
     await setAuthToken(result.token);
     await setSyncEmail(email.toLowerCase().trim());
+    clearCloudKey();
     await setSyncSessionPassword(password);
 
     return { success: true };
@@ -296,6 +297,7 @@ export async function login(email: string, password: string): Promise<{ success:
 
     await setAuthToken(result.token);
     await setSyncEmail(email.toLowerCase().trim());
+    clearCloudKey();
     await setSyncSessionPassword(password);
 
     return { success: true };
@@ -314,6 +316,7 @@ export async function logout(): Promise<void> {
   } catch {
     // Best-effort baseline cleanup before clearing session data.
   }
+  clearCloudKey();
   await clearAllSyncData();
 }
 

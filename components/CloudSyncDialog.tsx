@@ -117,6 +117,7 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
 
   const loadDashboardData = async () => {
     try {
+      setServerUrl(await getSyncApiUrl());
       const [loggedIn, emailVal, lastSync, autoEnabled, status, nextSyncInfo] = await Promise.all([
         checkIsLoggedIn(),
         getSyncEmail(),
@@ -578,7 +579,7 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
                         style={styles.serverInput}
                         value={serverUrl}
                         onChangeText={(txt) => { setServerUrl(txt); setServerTestResult(null); }}
-                        placeholder="http://192.168.0.106:3001"
+                        placeholder="http://<LAN-IP>:3001"
                         placeholderTextColor={colors.icon}
                         autoCapitalize="none"
                         autoCorrect={false}
@@ -588,12 +589,6 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
                     {/* Presets */}
                     <Text style={styles.presetLabel}>Quick Presets:</Text>
                     <View style={styles.presetRow}>
-                      <TouchableOpacity
-                        style={styles.presetChip}
-                        onPress={() => { setServerUrl('http://192.168.0.106:3001'); setServerTestResult(null); }}
-                      >
-                        <Text style={styles.presetChipText}>Phone on Wi-Fi (192.168.0.106)</Text>
-                      </TouchableOpacity>
                       <TouchableOpacity
                         style={styles.presetChip}
                         onPress={() => { setServerUrl('http://10.0.2.2:3001'); setServerTestResult(null); }}
@@ -669,6 +664,20 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
                   <TouchableOpacity onPress={handleLogout} style={styles.logoutBtn}>
                     <Ionicons name="log-out-outline" size={18} color={colors.danger} />
                   </TouchableOpacity>
+                </View>
+
+                <View style={styles.serverConfigCard}>
+                  <Text style={styles.serverConfigTitle}>Sync server</Text>
+                  <Text selectable style={styles.accountLabel}>{serverUrl}</Text>
+                  <TouchableOpacity accessibilityRole="button" style={[styles.serverActionBtn, styles.serverTestBtn]}
+                    disabled={isTestingServer} onPress={handleTestServer}>
+                    <Text style={styles.serverTestBtnText}>{isTestingServer ? 'Testing...' : 'Test Connection'}</Text>
+                  </TouchableOpacity>
+                  {serverTestResult && (
+                    <Text accessibilityLiveRegion="polite" style={{ color: serverTestResult.success ? colors.success : colors.danger }}>
+                      {serverTestResult.message}
+                    </Text>
+                  )}
                 </View>
 
                 {/* Sync Status */}
@@ -756,7 +765,7 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
                 {/* Auto Sync Toggle */}
                 <TouchableOpacity style={styles.autoSyncRow} onPress={handleToggleAutoSync} activeOpacity={0.8}>
                   <View style={[styles.autoSyncIcon, { backgroundColor: autoSync ? 'rgba(52,211,153,0.15)' : `${colors.icon}15` }]}>
-                    <Ionicons name="sync-circle" size={20} color={autoSync ? '#34D399' : colors.icon} />
+                    <Ionicons name="sync-circle" size={20} color={autoSync ? colors.success : colors.icon} />
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.autoSyncLabel}>Daily Auto-Sync</Text>

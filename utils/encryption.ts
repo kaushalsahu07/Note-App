@@ -18,6 +18,7 @@ let latestV3: { passphrase: string; salt: string } | null = null;
 /** Clear the cached key (on logout / disable E2EE) */
 export function clearSessionKey() {
   keyCache.clear();
+  clearCloudKey();
   latestV3 = null;
   _cachedKey = null;
   _cachedPassphrase = null;
@@ -244,8 +245,24 @@ export function isPasswordBackup(bytes: Uint8Array) {
   return CLOUD_MARKER.every((byte, index) => bytes[index] === byte);
 }
 
-async function cloudPasswordKey(password: string, salt: Uint8Array) {
-  return deriveScryptKey('notes-cloud-v3:' + password, toBase64(salt), V2_SCRYPT_OPTIONS);
+// Keep only the last snapshot key. New uploads always generate a new salt.
+let cloudKey: { password: string; salt: string; key: Promise<Crypto.AESEncryptionKey> } | undefined;
+
+export function clearCloudKey() {
+  cloudKey = undefined;
+}
+
+async function cloudPasswordKey(password: string, saltBytes: Uint8Array) {
+  const salt = toBase64(saltBytes);
+  if (cloudKey?.password === password && cloudKey.salt === salt) return cloudKey.key;
+  const key = deriveScryptKey('notes-cloud-v3:' + password, salt, V2_SCRYPT_OPTIONS);
+  cloudKey = { password, salt, key };
+  try {
+    return await key;
+  } catch (error) {
+    if (cloudKey?.key === key) clearCloudKey();
+    throw error;
+  }
 }
 
 export async function sealCloudBackup(compressed: Uint8Array, password: string) {

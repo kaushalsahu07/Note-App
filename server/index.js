@@ -27,14 +27,16 @@ if (!MONGODB_URI) {
 
 // ─── Express setup ───────────────────────────────────────────────────
 const app = express();
+const httpConfig = require('./httpConfig')(process.env);
+app.set('trust proxy', httpConfig.trustProxy);
 app.use(helmet());
-app.use(cors());
+app.use(cors(httpConfig.cors));
 app.use(compression());
 app.use(express.json({ limit: `${MAX_PAYLOAD_MB}mb` }));
 
 // Request logging for easier debugging
 app.use((req, res, next) => {
-  console.log(`[${new Date().toLocaleTimeString()}] ${req.method} ${req.originalUrl}`);
+  console.log(`[${new Date().toLocaleTimeString()}] ${req.method} ${req.path}`);
   next();
 });
 
@@ -156,7 +158,7 @@ app.post('/api/auth/register', async (req, res) => {
 
     const token = generateToken(result.insertedId.toString());
 
-    console.log(`✅ Registered new user: ${email.toLowerCase().trim()}`);
+    console.log(`✅ Registered new user: ${result.insertedId}`);
     res.status(201).json({
       message: 'Account created successfully',
       token,
@@ -194,7 +196,7 @@ app.post('/api/auth/login', async (req, res) => {
     }
 
     const token = generateToken(user._id.toString());
-    console.log(`✅ Logged in user: ${email.toLowerCase().trim()}`);
+    console.log(`✅ Logged in user: ${user._id}`);
 
     res.json({
       message: 'Login successful',

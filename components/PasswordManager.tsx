@@ -197,7 +197,7 @@ export default function PasswordManager({ renderTrigger }: PasswordManagerProps)
   const renderItem = ({ item, index }: { item: SavedPassword; index: number }) => {
     const cc = categoryColor(item.category);
     return (
-      <Animated.View entering={FadeInDown.delay(index * 60).duration(400)}>
+      <Animated.View entering={FadeInDown.delay(Math.min(index, 6) * 60).duration(400)}>
         <View style={[styles.pwCard, { borderColor: `${cc}40` }]}>
           {/* Left accent bar */}
           <View style={[styles.pwAccentBar, { backgroundColor: cc }]} />
@@ -880,7 +880,7 @@ function makeStyles(colors: ThemeColors, fontsLoaded: boolean, topInset: number 
       alignSelf: 'flex-start',
     },
     toggleKnobOn: {
-      backgroundColor: '#fff',
+      backgroundColor: NOTEBOOK_INK,
       alignSelf: 'flex-end',
     },
   });

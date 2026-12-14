@@ -192,6 +192,11 @@ export async function restoreFromBackup(passphrase?: string) {
       throw new Error('Selected file is not valid JSON.');
     }
 
+    if (!parsed || typeof parsed !== 'object' ||
+        (parsed.encrypted !== undefined && typeof parsed.encrypted !== 'boolean') ||
+        (!parsed.encrypted && ('encryptedNotes' in parsed || 'encryptedPasswords' in parsed || 'encryptedLabels' in parsed))) {
+      throw new Error('Invalid backup format.');
+    }
     let labels: unknown;
     let notesArray: Note[] = [];
     let passwordsArray: SavedPassword[] | undefined;

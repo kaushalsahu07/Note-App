@@ -370,6 +370,14 @@ function load(file, mocks = {}) {
   assert.equal((await sync.pullFromCloud()).success, true);
   assert.deepEqual(await vaultStore.loadNoteLabelCatalog(), ['Empty', 'First', 'Local']);
   assert.match(values.get('@note_labels_v1'), /^e2ee:v3:/);
+  const beforeLabelEdit = await storage.multiGet(['@notes_v1', 'saved_passwords', '@note_labels_v1']);
+  await vaultStore.moveNoteLabel('First', -1);
+  assert.equal(await vaultStore.applyVaultChanges({ labels: [] }, beforeLabelEdit), false);
+  assert.equal((await sync.pushToCloud()).success, true);
+  assert.deepEqual((await readRemote()).labels, ['First', 'Empty', 'Local']);
+  await vaultStore.deleteNoteLabel('Local');
+  assert.equal((await sync.pushToCloud()).success, true);
+  assert.deepEqual((await readRemote()).labels, ['First', 'Empty']);
 
 
 
@@ -487,7 +495,7 @@ function load(file, mocks = {}) {
   assert.equal(fastValues.get("saved_passwords"), preserved);
   const beforeInvalid = new Map(fastValues);
   for (const invalid of [[null], [...sampleNotes, ...sampleNotes], [{ ...sampleNotes[0], tasks: [{}] }],
-      { notes: [], passwords: [{}] }, { notes: [], labels: [42] }, { encrypted: true, notes: [] }]) {
+      { notes: [], passwords: [{}] }, { notes: [], labels: [42] }, { encrypted: true, notes: [] }, null, { notes: [], passwords: [], encryptedNotes: 'broken' }]) {
     fileText = JSON.stringify(invalid);
     assert.equal(await backup.restoreFromBackup(), false);
     assert.deepEqual(fastValues, beforeInvalid);

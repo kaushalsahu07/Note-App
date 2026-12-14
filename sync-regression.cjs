@@ -328,6 +328,18 @@ function load(file, mocks = {}) {
   await webSync.logout();
   global.fetch = syncFetch;
 
+  await vaultStore.createNoteLabel('First');
+  await vaultStore.createNoteLabel('Empty');
+  await vaultStore.moveNoteLabel('Empty', -1);
+  assert.equal((await sync.pushToCloud()).success, true);
+  assert.deepEqual((await readRemote()).labels, ['Empty', 'First']);
+  await vaultStore.applyVaultChanges({ labels: ['first', 'Local'] });
+  assert.equal((await sync.pullFromCloud()).success, true);
+  assert.deepEqual(await vaultStore.loadNoteLabelCatalog(), ['Empty', 'First', 'Local']);
+  assert.match(values.get('@note_labels_v1'), /^e2ee:v3:/);
+
+
+
   const beforeLocalEdit = await storage.multiGet(['@notes_v1', 'saved_passwords']);
   const pendingLocalEdit = vaultStore.saveNote(note('edited-during-sync', 'keep this local edit'));
   const applied = await vaultStore.applyVaultChanges({ notes: [] }, beforeLocalEdit);
@@ -412,6 +424,49 @@ function load(file, mocks = {}) {
   assert.deepEqual(await fastVault.loadAllNotes(), sampleNotes);
   assert.deepEqual(await fastVault.loadRawPasswords(), samplePasswords);
   assert.deepEqual(await fastVault.loadNoteLabelCatalog(), ['Legacy']);
+
+  let fileText, alertTitle, picks = 0;
+  const backup = load('utils/backupRestore.ts', {
+    './storage': fastVault, './encryption': fastEncryption,
+    '../components/CustomAlert': { CustomAlert: { alert(title) { alertTitle = title; } } },
+    'expo-file-system': { Paths: {}, File: class {
+      write(text) { fileText = text; }
+      async text() { return fileText; }
+    } },
+    'expo-file-system/legacy': {},
+    'expo-document-picker': { async getDocumentAsync() { picks++; return { assets: [{ uri: 'file://test' }] }; } },
+    'expo-sharing': { isAvailableAsync: async () => true, shareAsync: async () => {} },
+  });
+  for (const encrypted of [false, true]) {
+    await fastVault.applyVaultChanges({ labels: ['Second', 'First'] });
+    assert.equal(await backup.createBackup(encrypted), true);
+    assert.equal(fileText.includes('Second'), !encrypted);
+    await fastVault.applyVaultChanges({ labels: [] });
+    assert.equal(await backup.restoreFromBackup(), true);
+    assert.deepEqual(await fastVault.loadNoteLabelCatalog(), ['Second', 'First']);
+  }
+
+  const preserved = fastValues.get("saved_passwords");
+  const partial = JSON.parse(fileText);
+  delete partial.encryptedPasswords;
+  fileText = JSON.stringify(partial);
+  assert.equal(await backup.restoreFromBackup(), true);
+  assert.equal(fastValues.get("saved_passwords"), preserved);
+  const beforeInvalid = new Map(fastValues);
+  for (const invalid of [[null], [...sampleNotes, ...sampleNotes], [{ ...sampleNotes[0], tasks: [{}] }],
+      { notes: [], passwords: [{}] }, { notes: [], labels: [42] }, { encrypted: true, notes: [] }]) {
+    fileText = JSON.stringify(invalid);
+    assert.equal(await backup.restoreFromBackup(), false);
+    assert.deepEqual(fastValues, beforeInvalid);
+  }
+  fileText = JSON.stringify([{ ...sampleNotes[0], lastModified: undefined }]);
+  assert.equal(await backup.restoreFromBackup(), true);
+  assert.equal((await fastVault.loadAllNotes())[0].lastModified, older);
+  const beforeLock = picks;
+  fastVault.clearSessionPassphrase();
+  assert.equal(await backup.restoreFromBackup(), false);
+  assert.equal(alertTitle, 'Vault Locked');
+  assert.equal(picks, beforeLock);
 
   console.log('Passed locked startup, fast Open Vault unlock/wrong-passphrase check, e2ee:v2->v3 upgrade, password-only login/sync/restore, token refresh, offline status, logout baseline cleanup, legacy silent upgrade, cloud conflicts, concurrent local edits, unchanged records, deletion, and empty-cloud upload checks.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

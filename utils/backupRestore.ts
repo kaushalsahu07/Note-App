@@ -9,7 +9,10 @@ import {
   isE2EEEnabled,
   loadAllNotes,
   loadRawPasswords,
-  replaceAllNotesAndPasswords,
+  TodoItem,
+  applyVaultChanges,
+  loadNoteLabelCatalog,
+  normalizeLabels,
   Note,
   SavedPassword,
 } from './storage';
@@ -20,6 +23,8 @@ interface BackupData {
   timestamp: string;
   version: string;
   encrypted?: boolean;
+  labels?: string[];
+  encryptedLabels?: string;
   encryptedNotes?: string;
   encryptedPasswords?: string;
 }
@@ -33,7 +38,7 @@ export async function createBackup(asEncrypted: boolean = false) {
     const passphrase = getSessionPassphrase();
     const e2eeActive = await isE2EEEnabled();
 
-    if (e2eeActive && !passphrase) {
+    if ((e2eeActive || asEncrypted) && !passphrase) {
       Alert.alert('Vault Locked', 'Please unlock your vault before creating a backup.');
       return false;
     }
@@ -41,6 +46,7 @@ export async function createBackup(asEncrypted: boolean = false) {
     const notesArray = await loadAllNotes();
     const passwordsArray = await loadRawPasswords();
 
+    const labels = await loadNoteLabelCatalog();
     let backupData: BackupData;
 
     if (asEncrypted && passphrase) {
@@ -51,6 +57,7 @@ export async function createBackup(asEncrypted: boolean = false) {
         notes: [],
         passwords: [],
         encrypted: true,
+        encryptedLabels: await encryptObject(labels, passphrase),
         encryptedNotes: encNotes,
         encryptedPasswords: encPasswords,
         timestamp: new Date().toISOString(),
@@ -59,6 +66,7 @@ export async function createBackup(asEncrypted: boolean = false) {
     } else {
       // Export as plaintext
       backupData = {
+        labels,
         notes: notesArray,
         passwords: passwordsArray,
         timestamp: new Date().toISOString(),
@@ -121,6 +129,39 @@ async function readPickedFileText(uri: string): Promise<string> {
   return await new File(uri).text();
 }
 
+function validateList<T extends { id: string }>(items: T[], fields: (keyof T)[], optional: (keyof T)[] = []) {
+  if (!Array.isArray(items)) throw new Error('Invalid backup list.');
+  const ids = new Set<string>();
+  for (const item of items) {
+    if (typeof item?.id !== 'string' || !item.id.trim() || ids.has(item.id) ||
+        fields.some(field => typeof item[field] !== 'string') ||
+        optional.some(field => item[field] !== undefined && typeof item[field] !== 'string')) {
+      throw new Error('Invalid backup entry or duplicate ID.');
+    }
+    ids.add(item.id);
+  }
+}
+
+function validateBackup(notes: Note[], passwords?: SavedPassword[]) {
+  validateList(notes, ['title', 'content', 'date'], ['lastModified', 'color', 'password', 'passwordHint']);
+  for (const note of notes) {
+    if ([note.isPasswordProtected, note.archived, note.pinned].some(flag => flag !== undefined && typeof flag !== 'boolean') ||
+        (note.isPasswordProtected && !note.password)) throw new Error('Invalid note settings.');
+    note.lastModified ||= new Date(Date.parse(note.date) || 0).toISOString();
+    note.color ??= '';
+    note.labels = normalizeLabels(note.labels === undefined ? [] : note.labels);
+    // Absent tasks distinguish text notes from empty lists.
+    if (note.tasks !== undefined) {
+      validateList<TodoItem>(note.tasks, ['text']);
+      if (note.tasks.some(task => typeof task.completed !== 'boolean')) throw new Error('Invalid task.');
+    }
+  }
+  if (passwords !== undefined) {
+    validateList(passwords, ['title', 'password', 'date'], ['noteId', 'category', 'lastModified']);
+    for (const item of passwords) item.lastModified ||= new Date(Date.parse(item.date) || 0).toISOString();
+  }
+}
+
 /**
  * Restore from a backup file. Supports:
  * - Full backup format { notes: [...], passwords: [...] }
@@ -132,6 +173,10 @@ async function readPickedFileText(uri: string): Promise<string> {
  */
 export async function restoreFromBackup(passphrase?: string) {
   try {
+    if (await isE2EEEnabled() && !getSessionPassphrase()) {
+      Alert.alert('Vault Locked', 'Unlock your vault before restoring a backup.');
+      return false;
+    }
     const result = await DocumentPicker.getDocumentAsync({
       type: 'application/json',
       copyToCacheDirectory: true,
@@ -147,13 +192,13 @@ export async function restoreFromBackup(passphrase?: string) {
       throw new Error('Selected file is not valid JSON.');
     }
 
+    let labels: unknown;
     let notesArray: Note[] = [];
-    let passwordsArray: SavedPassword[] = [];
+    let passwordsArray: SavedPassword[] | undefined;
 
     // Format 1: Direct array of notes [ { id, title, ... } ]
     if (Array.isArray(parsed)) {
       notesArray = parsed;
-      passwordsArray = await loadRawPasswords();
     }
     // Format 2: Encrypted export format { encrypted: true, data: "..." }
     else if (parsed.encrypted && typeof parsed.data === 'string') {
@@ -164,7 +209,6 @@ export async function restoreFromBackup(passphrase?: string) {
       }
       try {
         notesArray = await decryptObject<Note[]>(parsed.data, pw);
-        passwordsArray = await loadRawPasswords();
       } catch {
         Alert.alert('Decryption Failed', 'Wrong passphrase or corrupted backup.');
         return false;
@@ -179,7 +223,8 @@ export async function restoreFromBackup(passphrase?: string) {
       }
       try {
         notesArray = await decryptObject<Note[]>(parsed.encryptedNotes, pw);
-        if (parsed.encryptedPasswords) {
+        if (parsed.encryptedLabels !== undefined) labels = await decryptObject(parsed.encryptedLabels, pw);
+        if (parsed.encryptedPasswords !== undefined) {
           passwordsArray = await decryptObject<SavedPassword[]>(parsed.encryptedPasswords, pw);
         }
       } catch {
@@ -188,21 +233,23 @@ export async function restoreFromBackup(passphrase?: string) {
       }
     }
     // Format 4: Standard full backup { notes: [...], passwords: [...] }
-    else if (parsed.notes && Array.isArray(parsed.notes)) {
+    else if (!parsed.encrypted && Array.isArray(parsed.notes)) {
       notesArray = parsed.notes;
-      passwordsArray = Array.isArray(parsed.passwords) ? parsed.passwords : await loadRawPasswords();
+      labels = parsed.labels;
+      passwordsArray = parsed.passwords;
     }
     else {
       throw new Error('Unrecognized backup format.');
     }
 
-    // Persist to storage, update in-memory cache, and notify UI immediately
-    await replaceAllNotesAndPasswords(notesArray, passwordsArray);
+    // Leave missing collections untouched, including concurrent password edits.
+    validateBackup(notesArray, passwordsArray);
+    await applyVaultChanges({ notes: notesArray, passwords: passwordsArray, labels: labels === undefined ? undefined : normalizeLabels(labels) });
 
     Alert.alert('Success', `Backup restored successfully (${notesArray.length} note${notesArray.length === 1 ? '' : 's'})`);
     return true;
   } catch (error: any) {
-    console.error('Restore failed:', error);
+    // Avoid logging potentially sensitive file contents.
     Alert.alert('Error', error?.message || 'Failed to restore backup');
     return false;
   }

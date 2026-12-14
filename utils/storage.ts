@@ -10,7 +10,7 @@ import {
 
 const NOTES_KEY = '@notes_v1';
 const PASSWORDS_KEY = 'saved_passwords';
-const LABELS_KEY = '@note_labels_v1';
+export const LABELS_KEY = '@note_labels_v1';
 const VAULT_DATA_KEYS = [NOTES_KEY, PASSWORDS_KEY, LABELS_KEY];
 const E2EE_ENABLED_KEY = '@e2ee_enabled';
 const E2EE_PASSPHRASE_HASH_KEY = '@e2ee_passphrase_hash';
@@ -374,7 +374,7 @@ export async function replaceAllNotesAndPasswords(
 }
 
 export function applyVaultChanges(
-  { notes, passwords }: { notes?: Note[]; passwords?: SavedPassword[] },
+  { notes, passwords, labels }: { notes?: Note[]; passwords?: SavedPassword[]; labels?: string[] },
   expectedRaw?: readonly (readonly [string, string | null])[],
 ): Promise<boolean> {
   return queueNoteWrite(async () => {
@@ -382,8 +382,9 @@ export function applyVaultChanges(
     const writes: [string, string][] = [];
     if (notes !== undefined) writes.push([NOTES_KEY, await encode(notes)]);
     if (passwords !== undefined) writes.push([PASSWORDS_KEY, await encode(passwords)]);
+    if (labels !== undefined) writes.push([LABELS_KEY, await encode(labels)]);
     if (expectedRaw) {
-      const current = new Map(await AsyncStorage.multiGet([NOTES_KEY, PASSWORDS_KEY]));
+      const current = new Map(await AsyncStorage.multiGet(VAULT_DATA_KEYS));
       if (expectedRaw.some(([key, value]) => current.get(key) !== value)) return false;
     }
     if (writes.length > 0) await AsyncStorage.multiSet(writes);
@@ -391,6 +392,8 @@ export function applyVaultChanges(
     if (notes !== undefined) {
       _notesCache = [...notes];
       notesChangeCallback?.(notes.filter(n => !n.archived));
+    } else if (labels !== undefined && notesChangeCallback) {
+      await notifyNotesChanged();
     }
     return true;
   });
@@ -457,6 +460,17 @@ export async function loadAllNotes(): Promise<Note[]> {
 
 const normalizeLabelName = (name: string) => name.trim().replace(/\s+/g, ' ').normalize('NFC');
 export const noteLabelKey = (name: string) => normalizeLabelName(name).toLowerCase();
+
+export function normalizeLabels(value: unknown): string[] {
+  if (!Array.isArray(value)) throw new Error('Invalid label list.');
+  const labels = new Map<string, string>();
+  for (const label of value) {
+    if (typeof label !== 'string' || !label.trim()) throw new Error('Invalid label.');
+    const key = noteLabelKey(label);
+    if (!labels.has(key)) labels.set(key, normalizeLabelName(label));
+  }
+  return [...labels.values()];
+}
 
 export async function loadNoteLabelCatalog(): Promise<string[]> {
   const raw = await AsyncStorage.getItem(LABELS_KEY);

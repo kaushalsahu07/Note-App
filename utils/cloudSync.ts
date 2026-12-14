@@ -3,7 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState, AppStateStatus, Platform } from 'react-native';
 import { cloudBackupBytes, decrypt, isEncryptedData, isPasswordBackup, openPasswordBackup, sealCloudBackup } from './encryption';
-import { applyVaultChanges, getSessionPassphrase, isE2EEEnabled, type Note, type SavedPassword } from './storage';
+import { LABELS_KEY, normalizeLabels, applyVaultChanges, getSessionPassphrase, isE2EEEnabled, type Note, type SavedPassword } from './storage';
 import {
   getSyncApiUrl, getAuthToken, setAuthToken, setSyncEmail,
   clearAllSyncData, setLastSyncTime, getLastSyncTime,
@@ -27,7 +27,7 @@ class VaultLockedError extends Error {
 // ─── Types ───────────────────────────────────────────────────────────
 
 type SyncItem = { id: string; lastModified?: string; date?: string };
-type VaultData = { notes: Note[]; passwords: SavedPassword[] };
+type VaultData = { notes: Note[]; passwords: SavedPassword[]; labels?: string[] };
 
 interface SyncBundle extends VaultData {
   timestamp: string;
@@ -58,15 +58,16 @@ async function clearSavedDeviceCloudKey(scope: string): Promise<void> {
 }
 
 type ItemVersion = [string, string];
-interface Baseline { passwordBackup?: boolean; checksum: string; notes: ItemVersion[]; passwords: ItemVersion[]; fingerprint: string }
+interface Baseline { labelDigest?: string; passwordBackup?: boolean; checksum: string; notes: ItemVersion[]; passwords: ItemVersion[]; fingerprint: string }
 function version(item: SyncItem) {
   return item.lastModified || item.date || '';
 }
 async function readBaseline(): Promise<Baseline | null> {
   return JSON.parse(await AsyncStorage.getItem('syncBase.' + await accountKey()) || 'null');
 }
-async function saveBaseline(checksum: string, { notes, passwords }: VaultData, fingerprint: string, passwordBackup: boolean) {
+async function saveBaseline(checksum: string, { notes, passwords, labels }: VaultData, fingerprint: string, passwordBackup: boolean) {
   await AsyncStorage.setItem('syncBase.' + await accountKey(), JSON.stringify({
+    labelDigest: await digest(JSON.stringify(labels ?? [])),
     passwordBackup, checksum, notes: notes.map(n => [n.id, version(n)]), passwords: passwords.map(p => [p.id, version(p)]), fingerprint
   }));
 }
@@ -79,9 +80,9 @@ function canonicalJson(value: unknown): string {
   });
 }
 
-function vaultFingerprint({ notes, passwords }: VaultData) {
+function vaultFingerprint({ notes, passwords, labels }: VaultData) {
   const byId = (a: SyncItem, b: SyncItem) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-  return digest(canonicalJson([[...notes].sort(byId), [...passwords].sort(byId)]));
+  return digest(canonicalJson([[...notes].sort(byId), [...passwords].sort(byId), labels ?? []]));
 }
 
 function isVaultList<T extends SyncItem>(value: unknown): value is T[] {
@@ -97,7 +98,7 @@ async function getVaultPassphrase() {
 
 async function readVault() {
   const passphrase = await getVaultPassphrase();
-  const raw = await AsyncStorage.multiGet([NOTES_KEY, PASSWORDS_KEY]);
+  const raw = await AsyncStorage.multiGet([NOTES_KEY, PASSWORDS_KEY, LABELS_KEY]);
   const values = new Map(raw);
   const readList = async (key: string): Promise<unknown> => {
     const value = values.get(key);
@@ -106,7 +107,7 @@ async function readVault() {
   };
   const [notes, passwords] = await Promise.all([readList(NOTES_KEY), readList(PASSWORDS_KEY)]);
   if (!isVaultList<Note>(notes) || !isVaultList<SavedPassword>(passwords)) throw new Error('Invalid vault data.');
-  return { notes, passwords, raw };
+  return { notes, passwords, labels: normalizeLabels(await readList(LABELS_KEY)), raw };
 }
 
 interface AuthResponse {
@@ -387,6 +388,7 @@ async function downloadSnapshot(password: string): Promise<CloudSnapshot | null>
   if (!isVaultList<Note>(vault?.notes) || !isVaultList<SavedPassword>(vault?.passwords)) {
     throw new Error('Invalid cloud backup. Sync stopped.');
   }
+  if (vault.labels !== undefined) vault.labels = normalizeLabels(vault.labels);
   return { checksum: response.checksum, vault, requiresUpgrade };
 }
 
@@ -441,15 +443,28 @@ async function mergeIntoLocalVault(
     const passwords = mergeItems(local.passwords, cloud.passwords, baseline?.passwords);
     const notesChanged = notes.items !== local.notes;
     const passwordsChanged = passwords.items !== local.passwords;
-    if (notesChanged || passwordsChanged) {
+    // Follow the side that edited the catalog. On concurrent edits or
+    // additive restore, keep remote order and append local-only labels.
+    let labels = local.labels;
+    if (cloud.labels !== undefined) {
+      const previous = baseline?.labelDigest;
+      if (previous !== await digest(JSON.stringify(cloud.labels))) {
+        labels = previous === await digest(JSON.stringify(local.labels))
+          ? cloud.labels
+          : normalizeLabels([...cloud.labels, ...local.labels]);
+      }
+    }
+    const labelsChanged = JSON.stringify(labels) !== JSON.stringify(local.labels);
+    if (notesChanged || passwordsChanged || labelsChanged) {
       const applied = await applyVaultChanges({
+        labels: labelsChanged ? labels : undefined,
         notes: notesChanged ? notes.items : undefined,
         passwords: passwordsChanged ? passwords.items : undefined,
       }, local.raw);
       if (!applied) continue;
     }
     return {
-      vault: { notes: notes.items, passwords: passwords.items },
+      vault: { labels, notes: notes.items, passwords: passwords.items },
       mergeStats: {
         totalNotes: notes.items.length,
         updatedFromCloud: notes.updatedFromCloud,
@@ -474,6 +489,7 @@ async function rememberCloudSnapshot(
 
 async function writeSnapshot(vault: VaultData, password: string, previous: string | null) {
   const bundle: SyncBundle = {
+    labels: vault.labels,
     notes: vault.notes,
     passwords: vault.passwords,
     timestamp: new Date().toISOString(),

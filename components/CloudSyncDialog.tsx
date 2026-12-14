@@ -1,14 +1,12 @@
-import * as Crypto from 'expo-crypto';
-import { saveRecoveryKey } from '../utils/cloudSync';
 import { CustomAlert as Alert } from './CustomAlert';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, Modal, TextInput,
   ActivityIndicator, ScrollView, KeyboardAvoidingView, Platform,
 } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import Animated, { FadeInDown, FadeIn, ZoomIn } from 'react-native-reanimated';
-import { useTheme } from '../context/ThemeContext';
+import { useNotebookTheme, notebookTypography, NOTEBOOK_ACTION, NOTEBOOK_INK, NOTEBOOK_COLORS } from '../context/NotebookTheme';
 import { Colors } from '../constants/Colors';
 import {
   register, login, logout, pushToCloud, pullFromCloud,
@@ -32,29 +30,31 @@ type ViewMode = 'auth' | 'dashboard';
 type AuthMode = 'login' | 'register';
 
 export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogProps) {
-  const { colors } = useTheme();
-  const styles = useMemo(() => makeStyles(colors), [colors]);
+  const { colors, fontsLoaded } = useNotebookTheme();
+  const styles = useMemo(() => makeStyles(colors, fontsLoaded), [colors, fontsLoaded]);
 
   // Auth state
   const [viewMode, setViewMode] = useState<ViewMode>('auth');
-  const [authMode, setAuthMode] = useState<AuthMode>('register');
+  const [authMode, setAuthMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('');
-  const [confirmRecovery, setConfirmRecovery] = useState(false);
-  const [recovery, setRecovery] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
+  const passwordInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const confirmPasswordInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
   // Dashboard state
   const [loggedInEmail, setLoggedInEmail] = useState('');
   const [lastSyncTime, setLastSyncTimeSt] = useState<string | null>(null);
   const [cloudExists, setCloudExists] = useState(false);
   const [cloudSize, setCloudSize] = useState(0);
+  const [cloudStatusError, setCloudStatusError] = useState<string | null>(null);
   const [autoSync, setAutoSync] = useState(false);
   const [nextSync, setNextSync] = useState<{ hoursLeft: number; minutesLeft: number } | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [syncBanner, setSyncBanner] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
 
 
   // Server Config state
@@ -67,6 +67,12 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
   useEffect(() => {
     if (visible) {
       checkLoginState();
+    } else {
+      setPassword('');
+      setConfirmPassword('');
+      setError('');
+      setSyncBanner(null);
+      setCloudStatusError(null);
     }
   }, [visible]);
 
@@ -79,7 +85,9 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
       loadDashboardData();
     } else {
       setViewMode('auth');
-      setAuthMode('register');
+      setAuthMode('login');
+      const savedEmail = await getSyncEmail();
+      if (savedEmail) setEmail((prev) => prev || savedEmail);
     }
   };
 
@@ -109,7 +117,8 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
 
   const loadDashboardData = async () => {
     try {
-      const [emailVal, lastSync, autoEnabled, status, nextSyncInfo] = await Promise.all([
+      const [loggedIn, emailVal, lastSync, autoEnabled, status, nextSyncInfo] = await Promise.all([
+        checkIsLoggedIn(),
         getSyncEmail(),
         getLastSyncTime(),
         isAutoSyncEnabled(),
@@ -117,11 +126,18 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
         getNextSyncInfo(),
       ]);
 
+      if (!loggedIn) {
+        setViewMode('auth');
+        setAuthMode('login');
+        return;
+      }
+
       setLoggedInEmail(emailVal || '');
       setLastSyncTimeSt(lastSync);
       setAutoSync(autoEnabled);
       setCloudExists(status.exists);
       setCloudSize(status.sizeBytes || 0);
+      setCloudStatusError(status.error || null);
       setNextSync(nextSyncInfo);
     } catch (err) {
       console.error('Failed to load dashboard data:', err);
@@ -133,15 +149,6 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
   const handleAuth = async () => {
     setError('');
 
-    if (!/^[a-f0-9]{64}$/i.test(recovery.trim()) || recovery.trim() === password) {
-      setError('Enter your saved recovery key, or generate and save one for a new or legacy backup.');
-      return;
-    }
-
-    if (confirmRecovery) {
-      setError('Save a private copy of your generated key and confirm below.');
-      return;
-    }
     if (!email.trim() || !password) {
       setError('Please fill in all fields');
       return;
@@ -150,6 +157,10 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
     if (authMode === 'register') {
       if (password.length < 6) {
         setError('Password must be at least 6 characters');
+        return;
+      }
+      if (password.length > 72) {
+        setError('Password cannot exceed 72 characters');
         return;
       }
       if (password !== confirmPassword) {
@@ -165,21 +176,45 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
         : await login(email, password);
 
       if (result.success) {
-        await saveRecoveryKey(recovery.trim().toLowerCase());
-        setRecovery('');
+        await setAutoSyncEnabled(true);
+        setAutoSync(true);
+
+        const syncResult = await pushToCloud();
+        void startAutoSync();
+
         setViewMode('dashboard');
         setEmail('');
         setPassword('');
         setConfirmPassword('');
         setError('');
-        loadDashboardData();
 
-        // Enable auto-sync by default on first register
-        if (authMode === 'register') {
-          await setAutoSyncEnabled(true);
-          setAutoSync(true);
-          startAutoSync();
+        if (syncResult.success) {
+          const stats = syncResult.mergeStats;
+          const restoredCount = stats ? stats.newFromCloud + stats.updatedFromCloud : 0;
+          if (authMode === 'login' && restoredCount > 0) {
+            setSyncBanner({
+              type: 'success',
+              text: `Signed in and restored ${restoredCount} note${restoredCount === 1 ? '' : 's'} from the cloud.`,
+            });
+          } else if (stats) {
+            setSyncBanner({
+              type: 'success',
+              text: `Signed in and synced (${stats.totalNotes} note${stats.totalNotes === 1 ? '' : 's'}).`,
+            });
+          } else {
+            setSyncBanner({
+              type: 'success',
+              text: 'Signed in and synced with the cloud.',
+            });
+          }
+        } else {
+          setSyncBanner({
+            type: 'warning',
+            text: syncResult.error || 'Signed in, but initial sync could not finish yet.',
+          });
         }
+
+        await loadDashboardData();
       } else {
         setError(result.error || 'Authentication failed');
       }
@@ -193,52 +228,71 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
   // ─── Sync Handlers ──────────────────────────────────────────────
 
   const handlePush = async () => {
+    setSyncBanner(null);
     setIsSyncing(true);
     const result = await pushToCloud();
     setIsSyncing(false);
 
     if (result.success) {
-      Alert.alert('✅ Synced!', 'Your data has been uploaded to the cloud.');
+      const stats = result.mergeStats;
+      const fromCloud = stats ? stats.newFromCloud + stats.updatedFromCloud : 0;
+      const summary = fromCloud > 0
+        ? `Your device is up to date with the cloud.\n\nTotal notes: ${stats!.totalNotes}\n` +
+          (stats!.updatedFromCloud > 0 ? `Updated from cloud: ${stats!.updatedFromCloud}\n` : '') +
+          (stats!.newFromCloud > 0 ? `New from cloud: ${stats!.newFromCloud}` : '')
+        : 'Your device is up to date with the cloud.';
+      setSyncBanner({
+        type: 'success',
+        text: fromCloud > 0 ? `Synced and updated ${fromCloud} note${fromCloud === 1 ? '' : 's'} from cloud.` : 'Your device is up to date with the cloud.',
+      });
+      Alert.alert('Synced', summary.trim());
       loadDashboardData();
     } else {
+      setSyncBanner({ type: 'error', text: result.error || 'Failed to sync data.' });
       Alert.alert('Sync Failed', result.error || 'Failed to push data');
+      loadDashboardData();
     }
   };
 
-  const handlePull = async () => {
+  const restore = async () => {
+    setSyncBanner(null);
+    setIsSyncing(true);
+    const result = await pullFromCloud();
+    setIsSyncing(false);
+
+    if (result.success && result.mergeStats) {
+      const { totalNotes, updatedFromCloud, keptLocal, newFromCloud } = result.mergeStats;
+      setSyncBanner({
+        type: 'success',
+        text: `Restored from cloud (${totalNotes} note${totalNotes === 1 ? '' : 's'}).`,
+      });
+      Alert.alert(
+        'Restored',
+        `Your data has been merged successfully.\n\n` +
+        `Total notes: ${totalNotes}\n` +
+        (updatedFromCloud > 0 ? `Updated from cloud: ${updatedFromCloud}\n` : '') +
+        (newFromCloud > 0 ? `New from cloud: ${newFromCloud}\n` : '') +
+        (keptLocal > 0 ? `Local-only notes kept: ${keptLocal}` : '')
+      );
+      loadDashboardData();
+    } else if (result.success) {
+      setSyncBanner({ type: 'success', text: 'Your data has been merged from the cloud.' });
+      Alert.alert('Restored', 'Your data has been merged from the cloud.');
+      loadDashboardData();
+    } else {
+      setSyncBanner({ type: 'error', text: result.error || 'Failed to restore data.' });
+      Alert.alert('Restore Failed', result.error || 'Failed to pull data');
+      loadDashboardData();
+    }
+  };
+
+  const handlePull = () => {
     Alert.alert(
       'Restore from Cloud',
-      'Your local notes will be merged with the cloud version.\n\n' +
-      'If a note exists in both local and cloud, the cloud version will take priority.\n\n' +
-      'Local-only notes will be kept safe.',
+      'Restore adds missing notes and passwords. When an item exists in both places, the newer version is kept.',
       [
         { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Merge & Restore',
-          onPress: async () => {
-            setIsSyncing(true);
-            const result = await pullFromCloud();
-            setIsSyncing(false);
-
-            if (result.success && result.mergeStats) {
-              const { totalNotes, updatedFromCloud, keptLocal, newFromCloud } = result.mergeStats;
-              Alert.alert(
-                'Restored',
-                `Your data has been merged successfully.\n\n` +
-                `Total notes: ${totalNotes}\n` +
-                (updatedFromCloud > 0 ? `Updated from cloud: ${updatedFromCloud}\n` : '') +
-                (newFromCloud > 0 ? `New from cloud: ${newFromCloud}\n` : '') +
-                (keptLocal > 0 ? `Local-only notes kept: ${keptLocal}` : '')
-              );
-              loadDashboardData();
-            } else if (result.success) {
-              Alert.alert('Restored', 'Your data has been merged from the cloud.');
-              loadDashboardData();
-            } else {
-              Alert.alert('Restore Failed', result.error || 'Failed to pull data');
-            }
-          }
-        },
+        { text: 'Merge & Restore', onPress: () => restore() },
       ]
     );
   };
@@ -257,6 +311,7 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
             setIsSyncing(false);
 
             if (result.success) {
+              setSyncBanner({ type: 'success', text: 'Cloud data has been removed.' });
               Alert.alert('Deleted', 'Cloud data has been removed.');
               loadDashboardData();
             } else {
@@ -278,6 +333,8 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
           text: 'Log Out', style: 'destructive',
           onPress: async () => {
             await logout();
+            setSyncBanner(null);
+            setCloudStatusError(null);
             setViewMode('auth');
             setAuthMode('login');
           },
@@ -348,10 +405,10 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
           {/* Header */}
           <View style={styles.header}>
             <View style={styles.headerIconWrap}>
-              <Ionicons name="cloud" size={28} color={colors.accent} />
+              <Ionicons name="cloud-outline" size={24} color={NOTEBOOK_INK} />
             </View>
-            <Text style={styles.headerTitle}>Cloud Sync</Text>
-            <TouchableOpacity style={styles.closeBtn} onPress={onClose} activeOpacity={0.8}>
+            <Text accessibilityRole="header" style={styles.headerTitle}>Cloud Sync</Text>
+            <TouchableOpacity style={styles.closeBtn} accessibilityRole="button" accessibilityLabel="Close Cloud Sync" onPress={onClose} activeOpacity={0.8}>
               <Ionicons name="close" size={18} color={colors.icon} />
             </TouchableOpacity>
           </View>
@@ -360,20 +417,13 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
             {viewMode === 'auth' ? (
               // ────────────── AUTH VIEW ──────────────────────────────
               <Animated.View entering={FadeInDown.duration(300)}>
-                {/* Warning Banner */}
-                {authMode === 'register' && (
-                  <Animated.View entering={FadeInDown.delay(100).duration(400)} style={styles.warningBanner}>
-                    <Ionicons name="warning" size={20} color="#F59E0B" />
-                    <Text style={styles.warningText}>
-                      Save your cloud recovery key somewhere private. You need it to restore a backup on another device.
-                    </Text>
-                  </Animated.View>
-                )}
-
                 {/* Auth Mode Tabs */}
                 <View style={styles.authTabs}>
                   <TouchableOpacity
                     style={[styles.authTab, authMode === 'register' && styles.authTabActive]}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: authMode === 'register' }}
+                    disabled={isLoading}
                     onPress={() => { setAuthMode('register'); setError(''); }}
                   >
                     <Text style={[styles.authTabText, authMode === 'register' && styles.authTabTextActive]}>
@@ -382,6 +432,9 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={[styles.authTab, authMode === 'login' && styles.authTabActive]}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: authMode === 'login' }}
+                    disabled={isLoading}
                     onPress={() => { setAuthMode('login'); setError(''); }}
                   >
                     <Text style={[styles.authTabText, authMode === 'login' && styles.authTabTextActive]}>
@@ -389,6 +442,10 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
                     </Text>
                   </TouchableOpacity>
                 </View>
+
+                <Text style={styles.authSubtitle}>
+                  Sign in with your email and password to sync and restore your notes across devices.
+                </Text>
 
                 {/* Email */}
                 <View style={styles.inputWrap}>
@@ -402,6 +459,11 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
                     keyboardType="email-address"
                     autoCapitalize="none"
                     autoCorrect={false}
+                    autoComplete="email"
+                    textContentType="emailAddress"
+                    editable={!isLoading}
+                    returnKeyType="next"
+                    onSubmitEditing={() => passwordInputRef.current?.focus()}
                   />
                 </View>
 
@@ -409,6 +471,7 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
                 <View style={styles.inputWrap}>
                   <Ionicons name="lock-closed-outline" size={18} color={colors.icon} style={styles.inputIcon} />
                   <TextInput
+                    ref={passwordInputRef}
                     style={[styles.input, { flex: 1 }]}
                     placeholder="Password"
                     placeholderTextColor={colors.icon}
@@ -416,24 +479,19 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
                     onChangeText={setPassword}
                     secureTextEntry={!showPassword}
                     autoCapitalize="none"
+                    autoComplete={authMode === 'register' ? 'new-password' : 'password'}
+                    textContentType={authMode === 'register' ? 'newPassword' : 'password'}
+                    editable={!isLoading}
+                    returnKeyType={authMode === 'register' ? 'next' : 'done'}
+                    onSubmitEditing={() => {
+                      if (authMode === 'register') confirmPasswordInputRef.current?.focus();
+                      else void handleAuth();
+                    }}
                   />
-                  <TouchableOpacity onPress={() => setShowPassword(!showPassword)} style={styles.eyeBtn}>
+                  <TouchableOpacity onPress={() => setShowPassword(!showPassword)} style={styles.eyeBtn} disabled={isLoading}>
                     <Ionicons name={showPassword ? 'eye-off-outline' : 'eye-outline'} size={18} color={colors.icon} />
                   </TouchableOpacity>
                 </View>
-
-                <Text style={styles.warningText}>Enter your saved recovery key. For a new or legacy backup, generate a key and save a copy.</Text>
-                <TextInput style={styles.input} placeholder="Cloud recovery key" value={recovery}
-                  onChangeText={setRecovery} autoCapitalize="none" autoCorrect={false} />
-                <TouchableOpacity onPress={() => { setRecovery(Array.from(Crypto.getRandomBytes(32), b => b.toString(16).padStart(2, '0')).join('')); setConfirmRecovery(true); }}>
-                  <Text style={styles.authTabText}>Generate recovery key</Text>
-                </TouchableOpacity>
-
-                {confirmRecovery && (
-                  <TouchableOpacity onPress={() => setConfirmRecovery(false)}>
-                    <Text style={styles.authTabText}>I saved my recovery key</Text>
-                  </TouchableOpacity>
-                )}
 
                 {/* Password Strength */}
                 {authMode === 'register' && password.length > 0 && (
@@ -452,6 +510,7 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
                   <View style={styles.inputWrap}>
                     <Ionicons name="lock-closed-outline" size={18} color={colors.icon} style={styles.inputIcon} />
                     <TextInput
+                      ref={confirmPasswordInputRef}
                       style={styles.input}
                       placeholder="Confirm password"
                       placeholderTextColor={colors.icon}
@@ -459,6 +518,11 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
                       onChangeText={setConfirmPassword}
                       secureTextEntry={!showPassword}
                       autoCapitalize="none"
+                      autoComplete="new-password"
+                      textContentType="newPassword"
+                      editable={!isLoading}
+                      returnKeyType="done"
+                      onSubmitEditing={() => { void handleAuth(); }}
                     />
                   </View>
                 )}
@@ -473,13 +537,18 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
 
                 {/* Submit */}
                 <TouchableOpacity
-                  style={[styles.primaryBtn, isLoading && { opacity: 0.6 }]}
+                  style={[styles.primaryBtn, isLoading && { opacity: 0.7 }]}
                   onPress={handleAuth}
                   disabled={isLoading}
                   activeOpacity={0.85}
                 >
                   {isLoading ? (
-                    <ActivityIndicator color="#fff" size="small" />
+                    <View style={styles.primaryBtnLoading}>
+                      <ActivityIndicator color={NOTEBOOK_INK} size="small" />
+                      <Text style={styles.primaryBtnText}>
+                        {authMode === 'register' ? 'Creating account & syncing…' : 'Signing in & syncing…'}
+                      </Text>
+                    </View>
                   ) : (
                     <Text style={styles.primaryBtnText}>
                       {authMode === 'register' ? 'Create Account' : 'Log In'}
@@ -576,7 +645,7 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
                         onPress={() => handleSaveServerUrl()}
                         activeOpacity={0.85}
                       >
-                        <Ionicons name="checkmark" size={14} color="#fff" />
+                        <Ionicons name="checkmark" size={14} color={NOTEBOOK_INK} />
                         <Text style={styles.serverSaveBtnText}>Save URL</Text>
                       </TouchableOpacity>
                     </View>
@@ -615,11 +684,45 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
                       <Ionicons name="cloud-outline" size={18} color={colors.accentSecondary} />
                       <Text style={styles.statusLabel}>Cloud</Text>
                       <Text style={styles.statusValue}>
-                        {cloudExists ? formatBytes(cloudSize) : 'Empty'}
+                        {cloudStatusError ? 'Unavailable' : cloudExists ? formatBytes(cloudSize) : 'Empty'}
                       </Text>
                     </View>
                   </View>
                 </View>
+
+                {(syncBanner || cloudStatusError) && (
+                  <View
+                    style={[
+                      styles.syncBanner,
+                      syncBanner?.type === 'success'
+                        ? styles.syncBannerSuccess
+                        : syncBanner?.type === 'error'
+                        ? styles.syncBannerError
+                        : styles.syncBannerWarning,
+                    ]}
+                  >
+                    <Ionicons
+                      name={
+                        syncBanner?.type === 'success'
+                          ? 'checkmark-circle'
+                          : syncBanner?.type === 'error'
+                          ? 'alert-circle'
+                          : 'information-circle'
+                      }
+                      size={17}
+                      color={
+                        syncBanner?.type === 'success'
+                          ? colors.success
+                          : syncBanner?.type === 'error'
+                          ? colors.danger
+                          : colors.warning
+                      }
+                    />
+                    <Text accessibilityRole="alert" style={styles.syncBannerText}>
+                      {syncBanner?.text || cloudStatusError}
+                    </Text>
+                  </View>
+                )}
 
                 {/* Sync Actions */}
                 <View style={styles.syncActions}>
@@ -630,19 +733,19 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
                     activeOpacity={0.85}
                   >
                     {isSyncing ? (
-                      <ActivityIndicator color="#fff" size="small" />
+                      <ActivityIndicator color={NOTEBOOK_INK} size="small" />
                     ) : (
                       <>
-                        <Ionicons name="cloud-upload" size={20} color="#fff" />
+                        <Ionicons name="cloud-upload" size={20} color={NOTEBOOK_INK} />
                         <Text style={styles.syncBtnText}>Sync Now</Text>
                       </>
                     )}
                   </TouchableOpacity>
 
                   <TouchableOpacity
-                    style={[styles.syncBtn, styles.pullBtn, (isSyncing || !cloudExists) && { opacity: 0.5 }]}
+                    style={[styles.syncBtn, styles.pullBtn, (isSyncing || (!cloudExists && !cloudStatusError)) && { opacity: 0.5 }]}
                     onPress={handlePull}
-                    disabled={isSyncing || !cloudExists}
+                    disabled={isSyncing || (!cloudExists && !cloudStatusError)}
                     activeOpacity={0.85}
                   >
                     <Ionicons name="cloud-download" size={20} color={colors.accentSecondary} />
@@ -696,11 +799,12 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
 
 // ─── Styles ──────────────────────────────────────────────────────────
 
-function makeStyles(colors: ThemeColors) {
+function makeStyles(colors: ThemeColors, fontsLoaded: boolean) {
+  const { bold, regular } = notebookTypography(fontsLoaded);
   return StyleSheet.create({
     overlay: {
       flex: 1,
-      backgroundColor: 'rgba(8, 12, 20, 0.85)',
+      backgroundColor: 'rgba(16, 16, 18, 0.85)',
       justifyContent: 'center',
       alignItems: 'center',
       padding: 20,
@@ -732,23 +836,23 @@ function makeStyles(colors: ThemeColors) {
       width: 48,
       height: 48,
       borderRadius: 16,
-      backgroundColor: colors.glassLight,
+      backgroundColor: NOTEBOOK_COLORS[4],
       borderWidth: 1,
       borderColor: colors.border,
       justifyContent: 'center',
       alignItems: 'center',
     },
     headerTitle: {
+      ...bold,
       flex: 1,
-      fontSize: 20,
-      fontWeight: '800',
+      fontSize: 25,
       color: colors.text,
       letterSpacing: -0.5,
     },
     closeBtn: {
-      width: 32,
-      height: 32,
-      borderRadius: 16,
+      width: 44,
+      height: 44,
+      borderRadius: 15,
       backgroundColor: colors.background,
       borderWidth: 1,
       borderColor: colors.border,
@@ -761,26 +865,6 @@ function makeStyles(colors: ThemeColors) {
     },
 
     // ─── Warning Banner ────────────────────────────────
-    warningBanner: {
-      flexDirection: 'row',
-      backgroundColor: 'rgba(245, 158, 11, 0.1)',
-      borderWidth: 1,
-      borderColor: 'rgba(245, 158, 11, 0.3)',
-      borderRadius: 16,
-      padding: 14,
-      gap: 10,
-      marginBottom: 20,
-      alignItems: 'flex-start',
-    },
-    warningText: {
-      flex: 1,
-      fontSize: 12.5,
-      color: '#F59E0B',
-      lineHeight: 18,
-      fontWeight: '500',
-    },
-
-    // ─── Auth Tabs ─────────────────────────────────────
     authTabs: {
       flexDirection: 'row',
       backgroundColor: colors.background,
@@ -796,21 +880,21 @@ function makeStyles(colors: ThemeColors) {
       borderRadius: 11,
       alignItems: 'center',
     },
-    authTabActive: {
-      backgroundColor: colors.surfaceSolid,
-      shadowColor: '#000',
-      shadowOffset: { width: 0, height: 2 },
-      shadowOpacity: 0.1,
-      shadowRadius: 4,
-      elevation: 2,
-    },
+    authTabActive: { backgroundColor: colors.text },
     authTabText: {
+      ...bold,
       fontSize: 14,
-      fontWeight: '600',
       color: colors.icon,
     },
     authTabTextActive: {
-      color: colors.text,
+      color: colors.background,
+    },
+    authSubtitle: {
+      ...regular,
+      fontSize: 13,
+      color: colors.icon,
+      lineHeight: 18,
+      marginBottom: 14,
     },
 
     // ─── Inputs ────────────────────────────────────────
@@ -828,16 +912,44 @@ function makeStyles(colors: ThemeColors) {
       marginRight: 10,
     },
     input: {
+      ...regular,
       flex: 1,
       paddingVertical: 14,
       fontSize: 15,
       color: colors.text,
-      fontWeight: '500',
     },
     eyeBtn: {
       padding: 6,
     },
 
+    syncBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      borderRadius: 14,
+      padding: 12,
+      marginBottom: 14,
+      borderWidth: 1,
+    },
+    syncBannerSuccess: {
+      backgroundColor: 'rgba(16, 185, 129, 0.1)',
+      borderColor: 'rgba(16, 185, 129, 0.25)',
+    },
+    syncBannerWarning: {
+      backgroundColor: 'rgba(245, 158, 11, 0.1)',
+      borderColor: 'rgba(245, 158, 11, 0.28)',
+    },
+    syncBannerError: {
+      backgroundColor: 'rgba(239, 68, 68, 0.1)',
+      borderColor: 'rgba(239, 68, 68, 0.25)',
+    },
+    syncBannerText: {
+      ...regular,
+      flex: 1,
+      fontSize: 13,
+      lineHeight: 18,
+      color: colors.text,
+    },
     // ─── Password Strength ─────────────────────────────
     strengthBar: {
       height: 4,
@@ -853,8 +965,8 @@ function makeStyles(colors: ThemeColors) {
       borderRadius: 2,
     },
     strengthLabel: {
+      ...bold,
       fontSize: 11,
-      fontWeight: '700',
       marginBottom: 12,
       marginLeft: 4,
     },
@@ -868,15 +980,15 @@ function makeStyles(colors: ThemeColors) {
       paddingHorizontal: 4,
     },
     errorText: {
+      ...regular,
       fontSize: 13,
       color: colors.danger,
-      fontWeight: '500',
       flex: 1,
     },
 
     // ─── Buttons ───────────────────────────────────────
     primaryBtn: {
-      backgroundColor: colors.accent,
+      backgroundColor: NOTEBOOK_ACTION,
       borderRadius: 16,
       paddingVertical: 15,
       alignItems: 'center',
@@ -887,10 +999,16 @@ function makeStyles(colors: ThemeColors) {
       elevation: 6,
       marginTop: 4,
     },
+    primaryBtnLoading: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 8,
+    },
     primaryBtnText: {
-      color: '#fff',
+      ...bold,
+      color: NOTEBOOK_INK,
       fontSize: 16,
-      fontWeight: '700',
     },
     secondaryBtn: {
       backgroundColor: colors.glassLight,
@@ -901,9 +1019,9 @@ function makeStyles(colors: ThemeColors) {
       borderColor: colors.border,
     },
     secondaryBtnText: {
+      ...bold,
       color: colors.accent,
       fontSize: 14,
-      fontWeight: '600',
     },
 
     // ─── Server Config ─────────────────────────────────
@@ -916,9 +1034,9 @@ function makeStyles(colors: ThemeColors) {
       paddingVertical: 8,
     },
     serverConfigLinkText: {
+      ...regular,
       fontSize: 12,
       color: colors.icon,
-      fontWeight: '500',
     },
     serverConfigCard: {
       backgroundColor: colors.background,
@@ -931,8 +1049,8 @@ function makeStyles(colors: ThemeColors) {
       gap: 8,
     },
     serverConfigTitle: {
+      ...bold,
       fontSize: 11,
-      fontWeight: '700',
       color: colors.icon,
       textTransform: 'uppercase',
       letterSpacing: 0.5,
@@ -946,14 +1064,15 @@ function makeStyles(colors: ThemeColors) {
       paddingVertical: 9,
     },
     serverInput: {
+      ...regular,
       fontSize: 13,
       color: colors.text,
       padding: 0,
     },
     presetLabel: {
+      ...bold,
       fontSize: 11,
       color: colors.icon,
-      fontWeight: '600',
       marginTop: 2,
     },
     presetRow: {
@@ -970,9 +1089,9 @@ function makeStyles(colors: ThemeColors) {
       borderColor: colors.border,
     },
     presetChipText: {
+      ...bold,
       fontSize: 11,
       color: colors.accent,
-      fontWeight: '600',
     },
     testResultBox: {
       flexDirection: 'row',
@@ -989,8 +1108,8 @@ function makeStyles(colors: ThemeColors) {
       backgroundColor: 'rgba(239, 68, 68, 0.12)',
     },
     testResultText: {
+      ...bold,
       fontSize: 12,
-      fontWeight: '600',
       flex: 1,
     },
     serverActionRow: {
@@ -1013,17 +1132,17 @@ function makeStyles(colors: ThemeColors) {
       borderColor: colors.border,
     },
     serverTestBtnText: {
+      ...bold,
       fontSize: 13,
-      fontWeight: '600',
       color: colors.accent,
     },
     serverSaveBtn: {
-      backgroundColor: colors.accent,
+      backgroundColor: NOTEBOOK_ACTION,
     },
     serverSaveBtnText: {
+      ...bold,
       fontSize: 13,
-      fontWeight: '600',
-      color: '#fff',
+      color: NOTEBOOK_INK,
     },
 
     // ─── Dashboard: Account ────────────────────────────
@@ -1040,15 +1159,15 @@ function makeStyles(colors: ThemeColors) {
     },
     accountIconWrap: {},
     accountEmail: {
+      ...bold,
       fontSize: 14,
-      fontWeight: '700',
       color: colors.text,
       letterSpacing: -0.2,
     },
     accountLabel: {
+      ...bold,
       fontSize: 12,
       color: colors.accentSecondary,
-      fontWeight: '600',
       marginTop: 2,
     },
     logoutBtn: {
@@ -1081,16 +1200,16 @@ function makeStyles(colors: ThemeColors) {
       gap: 6,
     },
     statusLabel: {
+      ...bold,
       fontSize: 11,
       color: colors.icon,
-      fontWeight: '600',
       textTransform: 'uppercase',
       letterSpacing: 0.5,
     },
     statusValue: {
+      ...bold,
       fontSize: 15,
       color: colors.text,
-      fontWeight: '700',
     },
     statusDivider: {
       width: 1,
@@ -1114,7 +1233,7 @@ function makeStyles(colors: ThemeColors) {
       borderRadius: 16,
     },
     pushBtn: {
-      backgroundColor: colors.accent,
+      backgroundColor: NOTEBOOK_ACTION,
       shadowColor: colors.accent,
       shadowOffset: { width: 0, height: 4 },
       shadowOpacity: 0.35,
@@ -1127,9 +1246,9 @@ function makeStyles(colors: ThemeColors) {
       borderColor: colors.border,
     },
     syncBtnText: {
+      ...bold,
       fontSize: 15,
-      fontWeight: '700',
-      color: '#fff',
+      color: NOTEBOOK_INK,
     },
 
     // ─── Dashboard: Auto Sync ──────────────────────────
@@ -1152,11 +1271,12 @@ function makeStyles(colors: ThemeColors) {
       alignItems: 'center',
     },
     autoSyncLabel: {
+      ...bold,
       fontSize: 14,
-      fontWeight: '600',
       color: colors.text,
     },
     autoSyncDesc: {
+      ...regular,
       fontSize: 12,
       color: colors.icon,
       marginTop: 2,
@@ -1172,8 +1292,8 @@ function makeStyles(colors: ThemeColors) {
       justifyContent: 'center',
     },
     toggleActive: {
-      backgroundColor: '#818CF8',
-      borderColor: '#818CF8',
+      backgroundColor: NOTEBOOK_ACTION,
+      borderColor: NOTEBOOK_ACTION,
     },
     toggleKnob: {
       width: 20,
@@ -1183,7 +1303,7 @@ function makeStyles(colors: ThemeColors) {
       alignSelf: 'flex-start',
     },
     toggleKnobActive: {
-      backgroundColor: '#fff',
+      backgroundColor: NOTEBOOK_INK,
       alignSelf: 'flex-end',
     },
 
@@ -1192,8 +1312,8 @@ function makeStyles(colors: ThemeColors) {
       marginTop: 4,
     },
     dangerTitle: {
+      ...bold,
       fontSize: 11,
-      fontWeight: '700',
       color: colors.danger,
       textTransform: 'uppercase',
       letterSpacing: 0.5,
@@ -1211,8 +1331,8 @@ function makeStyles(colors: ThemeColors) {
       borderColor: 'rgba(248,113,113,0.2)',
     },
     dangerBtnText: {
+      ...bold,
       fontSize: 13,
-      fontWeight: '600',
       color: colors.danger,
     },
   });

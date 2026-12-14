@@ -1,14 +1,20 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Crypto from 'expo-crypto';
+import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
 import {
   encrypt, decrypt,
   isEncryptedData, hashPassphrase, verifyPassphraseHash,
-  precomputeSessionKey, clearSessionKey,
+  clearSessionKey,
 } from './encryption';
 
 const NOTES_KEY = '@notes_v1';
 const PASSWORDS_KEY = 'saved_passwords';
+const LABELS_KEY = '@note_labels_v1';
+const VAULT_DATA_KEYS = [NOTES_KEY, PASSWORDS_KEY, LABELS_KEY];
 const E2EE_ENABLED_KEY = '@e2ee_enabled';
 const E2EE_PASSPHRASE_HASH_KEY = '@e2ee_passphrase_hash';
+const E2EE_FAST_VERIFIER_KEY = 'e2ee_fast_verifier';
 
 export interface TodoItem {
   id: string;
@@ -23,6 +29,7 @@ export interface Note {
   date: string;
   color: string;
   lastModified: string;
+  labels?: string[];
   tasks?: TodoItem[];
   pinned?: boolean;
   archived?: boolean;
@@ -52,14 +59,11 @@ let _notesCache: Note[] | null = null;
 // Same for passwords
 let _passwordsCache: SavedPassword[] | null = null;
 
-export async function setSessionPassphrase(passphrase: string) {
+export function setSessionPassphrase(passphrase: string) {
   _sessionPassphrase = passphrase;
   // Invalidate caches when passphrase changes
   _notesCache = null;
   _passwordsCache = null;
-  // Pre-derive and cache the encryption key so all
-  // subsequent encrypt/decrypt calls are instant
-  await precomputeSessionKey(passphrase);
 }
 
 export function getSessionPassphrase(): string | null {
@@ -75,6 +79,58 @@ export function clearSessionPassphrase() {
 
 // ─── E2EE status helpers ─────────────────────────────────────────────
 
+interface FastVerifierRecord {
+  binding: string;
+  salt: string;
+  digest: string;
+}
+
+const sha256 = (value: string) =>
+  Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, value);
+
+async function fastCheckDigest(salt: string, passphrase: string) {
+  return sha256(`e2ee-fast:${salt}:${passphrase}`);
+}
+
+async function saveFastVerifier(passphrase: string, storedHash: string): Promise<void> {
+  if (Platform.OS === 'web') return;
+  try {
+    const saltBytes = Crypto.getRandomBytes(16);
+    const salt = Array.from(saltBytes, b => b.toString(16).padStart(2, '0')).join('');
+    const record: FastVerifierRecord = {
+      binding: await sha256(storedHash),
+      salt,
+      digest: await fastCheckDigest(salt, passphrase),
+    };
+    await SecureStore.setItemAsync(E2EE_FAST_VERIFIER_KEY, JSON.stringify(record));
+  } catch {
+    // Non-fatal: slower cryptographic verifier in AsyncStorage remains authoritative.
+  }
+}
+
+async function checkFastVerifier(passphrase: string, storedHash: string): Promise<'match' | 'mismatch' | 'unavailable'> {
+  if (Platform.OS === 'web') return 'unavailable';
+  try {
+    const raw = await SecureStore.getItemAsync(E2EE_FAST_VERIFIER_KEY);
+    if (!raw) return 'unavailable';
+    const record = JSON.parse(raw) as Partial<FastVerifierRecord>;
+    if (!record?.binding || !record?.salt || !record?.digest) return 'unavailable';
+    if (record.binding !== await sha256(storedHash)) return 'unavailable';
+    return (await fastCheckDigest(record.salt, passphrase)) === record.digest ? 'match' : 'mismatch';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+async function clearFastVerifier(): Promise<void> {
+  if (Platform.OS === 'web') return;
+  try {
+    await SecureStore.deleteItemAsync?.(E2EE_FAST_VERIFIER_KEY);
+  } catch {
+    // Ignore SecureStore cleanup errors.
+  }
+}
+
 export async function isE2EEEnabled(): Promise<boolean> {
   const val = await AsyncStorage.getItem(E2EE_ENABLED_KEY);
   return val === 'true';
@@ -83,65 +139,62 @@ export async function isE2EEEnabled(): Promise<boolean> {
 export async function verifyE2EEPassphrase(passphrase: string): Promise<boolean> {
   const storedHash = await AsyncStorage.getItem(E2EE_PASSPHRASE_HASH_KEY);
   if (!storedHash) return false;
-  return verifyPassphraseHash(passphrase, storedHash);
+  const fastCheck = await checkFastVerifier(passphrase, storedHash);
+  if (fastCheck === 'mismatch') return false;
+  const valid = await verifyPassphraseHash(passphrase, storedHash);
+  if (valid && fastCheck === 'unavailable') {
+    await saveFastVerifier(passphrase, storedHash);
+  }
+  return valid;
 }
 
 /**
  * Enable E2EE: store passphrase hash, encrypt all existing data.
  */
 export async function setupE2EE(passphrase: string): Promise<boolean> {
-  try {
-    // Pre-cache key first so encrypt calls are fast
-    await precomputeSessionKey(passphrase);
-
+  return queueNoteWrite(async () => {
     // Store passphrase hash for future verification
     const hash = await hashPassphrase(passphrase);
     const changes: [string, string][] = [[E2EE_PASSPHRASE_HASH_KEY, hash], [E2EE_ENABLED_KEY, 'true']];
-    for (const [key, value] of await AsyncStorage.multiGet([NOTES_KEY, PASSWORDS_KEY])) {
+    for (const [key, value] of await AsyncStorage.multiGet(VAULT_DATA_KEYS)) {
       if (value !== null) changes.push([key, await encrypt(value, passphrase)]);
     }
     await AsyncStorage.multiSet(changes);
+    await saveFastVerifier(passphrase, hash);
     _sessionPassphrase = passphrase;
     // Invalidate caches — data format changed
     _notesCache = null;
     _passwordsCache = null;
     return true;
-  } catch (error) {
+  }).catch(error => {
     console.error('Failed to setup E2EE:', error);
     return false;
-  }
+  });
 }
 
 /**
  * Disable E2EE: decrypt all data, remove E2EE keys.
  */
 export async function disableE2EE(passphrase: string): Promise<boolean> {
-  try {
-    // Decrypt notes
-    const notesRaw = await AsyncStorage.getItem(NOTES_KEY);
-    if (notesRaw && isEncryptedData(notesRaw)) {
-      const decrypted = await decrypt(notesRaw, passphrase);
-      await AsyncStorage.setItem(NOTES_KEY, decrypted);
+  return queueNoteWrite(async () => {
+    const changes: [string, string][] = [];
+    for (const [key, value] of await AsyncStorage.multiGet(VAULT_DATA_KEYS)) {
+      if (value !== null && isEncryptedData(value)) changes.push([key, await decrypt(value, passphrase)]);
     }
-
-    // Decrypt passwords
-    const passwordsRaw = await AsyncStorage.getItem(PASSWORDS_KEY);
-    if (passwordsRaw && isEncryptedData(passwordsRaw)) {
-      const decrypted = await decrypt(passwordsRaw, passphrase);
-      await AsyncStorage.setItem(PASSWORDS_KEY, decrypted);
-    }
+    if (changes.length > 0) await AsyncStorage.multiSet(changes);
 
     await AsyncStorage.removeItem(E2EE_ENABLED_KEY);
     await AsyncStorage.removeItem(E2EE_PASSPHRASE_HASH_KEY);
+    await clearFastVerifier();
     _sessionPassphrase = null;
     _notesCache = null;
     _passwordsCache = null;
     clearSessionKey();
     return true;
-  } catch (error) {
+  }).catch(error => {
     console.error('Failed to disable E2EE:', error);
     return false;
-  }
+  });
 }
 
 /**
@@ -151,42 +204,55 @@ export async function changeE2EEPassphrase(
   oldPassphrase: string,
   newPassphrase: string
 ): Promise<boolean> {
-  try {
+  return queueNoteWrite(async () => {
     // Verify old passphrase
     const valid = await verifyE2EEPassphrase(oldPassphrase);
     if (!valid) return false;
 
-    // Decrypt notes with old passphrase
-    const notesRaw = await AsyncStorage.getItem(NOTES_KEY);
-    let notesPlain: string | null = null;
-    if (notesRaw && isEncryptedData(notesRaw)) {
-      notesPlain = await decrypt(notesRaw, oldPassphrase);
-    } else {
-      notesPlain = notesRaw;
+    const newHash = await hashPassphrase(newPassphrase);
+    const changes: [string, string][] = [[E2EE_PASSPHRASE_HASH_KEY, newHash]];
+    for (const [key, value] of await AsyncStorage.multiGet(VAULT_DATA_KEYS)) {
+      if (value === null) continue;
+      const plain = isEncryptedData(value) ? await decrypt(value, oldPassphrase) : value;
+      changes.push([key, await encrypt(plain, newPassphrase)]);
     }
-
-    // Decrypt passwords with old passphrase
-    const passwordsRaw = await AsyncStorage.getItem(PASSWORDS_KEY);
-    let passwordsPlain: string | null = null;
-    if (passwordsRaw && isEncryptedData(passwordsRaw)) {
-      passwordsPlain = await decrypt(passwordsRaw, oldPassphrase);
-    } else {
-      passwordsPlain = passwordsRaw;
-    }
-
-    const changes: [string, string][] = [[E2EE_PASSPHRASE_HASH_KEY, await hashPassphrase(newPassphrase)]];
-    if (notesPlain !== null) changes.push([NOTES_KEY, await encrypt(notesPlain, newPassphrase)]);
-    if (passwordsPlain !== null) changes.push([PASSWORDS_KEY, await encrypt(passwordsPlain, newPassphrase)]);
     await AsyncStorage.multiSet(changes);
+    await saveFastVerifier(newPassphrase, newHash);
     _sessionPassphrase = newPassphrase;
     _notesCache = null;
     _passwordsCache = null;
-    await precomputeSessionKey(newPassphrase);
     return true;
-  } catch (error) {
+  }).catch(error => {
     console.error('Failed to change passphrase:', error);
     return false;
-  }
+  });
+}
+
+/**
+ * Silently upgrade legacy e2ee:v1/v2 vault entries to fast e2ee:v3 after unlock
+ * so subsequent unlocks and wrong-passphrase checks do not pay heavy KDF cost.
+ */
+export function upgradeVaultEncryptionIfNeeded(passphrase: string): Promise<void> {
+  return queueNoteWrite(async () => {
+    if (!(await isE2EEEnabled()) || _sessionPassphrase !== passphrase) return;
+    const storedHash = await AsyncStorage.getItem(E2EE_PASSPHRASE_HASH_KEY);
+    if (!storedHash) return;
+    const entries = await AsyncStorage.multiGet(VAULT_DATA_KEYS);
+    const needsHashUpgrade = !storedHash.startsWith('e2ee:v3:');
+    const needsDataUpgrade = entries.some(([, value]) => value !== null && !value.startsWith('e2ee:v3:'));
+    if (!needsHashUpgrade && !needsDataUpgrade) return;
+
+    const activeHash = needsHashUpgrade ? await hashPassphrase(passphrase) : storedHash;
+    const changes: [string, string][] = [];
+    if (needsHashUpgrade) changes.push([E2EE_PASSPHRASE_HASH_KEY, activeHash]);
+    for (const [key, value] of entries) {
+      if (value === null || value.startsWith('e2ee:v3:')) continue;
+      const plain = isEncryptedData(value) ? await decrypt(value, passphrase) : value;
+      changes.push([key, await encrypt(plain, passphrase)]);
+    }
+    if (changes.length > 0) await AsyncStorage.multiSet(changes);
+    if (needsHashUpgrade) await saveFastVerifier(passphrase, activeHash);
+  });
 }
 
 // ─── Internal: load/save with encryption awareness ───────────────────
@@ -216,22 +282,24 @@ async function loadRawNotes(): Promise<Note[]> {
 }
 
 async function saveRawNotes(notes: Note[]): Promise<void> {
-  // Update in-memory cache immediately (UI gets instant feedback)
+  const encode = await getVaultEncoder();
+  await AsyncStorage.setItem(NOTES_KEY, await encode(notes));
   _notesCache = notes;
+}
 
-  const json = JSON.stringify(notes);
+async function getVaultEncoder() {
   const enabled = await isE2EEEnabled();
+  const passphrase = getSessionPassphrase();
+  if (enabled && !passphrase) throw new Error('Unlock the vault before saving.');
+  return (value: unknown) => enabled && passphrase ? encrypt(JSON.stringify(value), passphrase) : JSON.stringify(value);
+}
 
-  if (enabled) {
-    if (!_sessionPassphrase) {
-      throw new Error('E2EE is enabled but vault is locked. Please unlock before saving.');
-    }
-    // Encrypt & persist in background — cache is already updated
-    const encrypted = await encrypt(json, _sessionPassphrase);
-    await AsyncStorage.setItem(NOTES_KEY, encrypted);
-  } else {
-    await AsyncStorage.setItem(NOTES_KEY, json);
-  }
+let pendingNoteWrite: Promise<unknown> = Promise.resolve();
+
+function queueNoteWrite<T>(operation: () => Promise<T>): Promise<T> {
+  const write = pendingNoteWrite.then(operation);
+  pendingNoteWrite = write.catch(() => undefined);
+  return write;
 }
 
 export async function loadRawPasswords(): Promise<SavedPassword[]> {
@@ -258,22 +326,19 @@ export async function loadRawPasswords(): Promise<SavedPassword[]> {
   return _passwordsCache!;
 }
 
-export async function saveRawPasswords(passwords: SavedPassword[]): Promise<void> {
-  // Update in-memory cache immediately
+async function writeRawPasswords(passwords: SavedPassword[]): Promise<void> {
+  const encode = await getVaultEncoder();
+  await AsyncStorage.setItem(PASSWORDS_KEY, await encode(passwords));
   _passwordsCache = passwords;
+}
 
-  const json = JSON.stringify(passwords);
-  const enabled = await isE2EEEnabled();
-
-  if (enabled) {
-    if (!_sessionPassphrase) {
-      throw new Error('E2EE is enabled but vault is locked. Please unlock before saving.');
-    }
-    const encrypted = await encrypt(json, _sessionPassphrase);
-    await AsyncStorage.setItem(PASSWORDS_KEY, encrypted);
-  } else {
-    await AsyncStorage.setItem(PASSWORDS_KEY, json);
-  }
+export function updateSavedPasswords(update: (current: SavedPassword[]) => SavedPassword[]): Promise<SavedPassword[]> {
+  return queueNoteWrite(async () => {
+    const current = await loadRawPasswords();
+    const passwords = update(current);
+    if (passwords !== current) await writeRawPasswords(passwords);
+    return passwords;
+  });
 }
 
 // ─── Notes change listener ───────────────────────────────────────────
@@ -305,16 +370,30 @@ export async function replaceAllNotesAndPasswords(
   notes: Note[],
   passwords: SavedPassword[] = []
 ): Promise<void> {
-  const enabled = await isE2EEEnabled();
-  const passphrase = getSessionPassphrase();
-  if (enabled && !passphrase) throw new Error('Unlock the vault before restoring.');
-  const encode = async (value: unknown) => enabled ? encrypt(JSON.stringify(value), passphrase!) : JSON.stringify(value);
-  await AsyncStorage.multiSet([[NOTES_KEY, await encode(notes)], [PASSWORDS_KEY, await encode(passwords)]]);
-  _notesCache = [...notes];
-  _passwordsCache = [...passwords];
+  await applyVaultChanges({ notes, passwords });
+}
 
-  // Notify UI listener immediately
-  notesChangeCallback?.(notes.filter(n => !n.archived));
+export function applyVaultChanges(
+  { notes, passwords }: { notes?: Note[]; passwords?: SavedPassword[] },
+  expectedRaw?: readonly (readonly [string, string | null])[],
+): Promise<boolean> {
+  return queueNoteWrite(async () => {
+    const encode = await getVaultEncoder();
+    const writes: [string, string][] = [];
+    if (notes !== undefined) writes.push([NOTES_KEY, await encode(notes)]);
+    if (passwords !== undefined) writes.push([PASSWORDS_KEY, await encode(passwords)]);
+    if (expectedRaw) {
+      const current = new Map(await AsyncStorage.multiGet([NOTES_KEY, PASSWORDS_KEY]));
+      if (expectedRaw.some(([key, value]) => current.get(key) !== value)) return false;
+    }
+    if (writes.length > 0) await AsyncStorage.multiSet(writes);
+    if (passwords !== undefined) _passwordsCache = [...passwords];
+    if (notes !== undefined) {
+      _notesCache = [...notes];
+      notesChangeCallback?.(notes.filter(n => !n.archived));
+    }
+    return true;
+  });
 }
 
 /**
@@ -336,17 +415,17 @@ export async function notifyNotesChanged(): Promise<void> {
 // ─── Public CRUD (unchanged API, now E2EE-aware internally) ──────────
 
 export async function saveNote(note: Note) {
-  try {
+  return queueNoteWrite(async () => {
     const existingNotes = await loadRawNotes();
     const updatedNotes = [note, ...existingNotes];
     await saveRawNotes(updatedNotes);
 
     notesChangeCallback?.(updatedNotes.filter(n => !n.archived));
     return true;
-  } catch (error) {
+  }).catch(error => {
     console.error('Error saving note:', error);
     return false;
-  }
+  });
 }
 
 export async function loadNotes(): Promise<Note[]> {
@@ -376,12 +455,93 @@ export async function loadAllNotes(): Promise<Note[]> {
   }
 }
 
+const normalizeLabelName = (name: string) => name.trim().replace(/\s+/g, ' ').normalize('NFC');
+export const noteLabelKey = (name: string) => normalizeLabelName(name).toLowerCase();
+
+export async function loadNoteLabelCatalog(): Promise<string[]> {
+  const raw = await AsyncStorage.getItem(LABELS_KEY);
+  if (!raw) return [];
+  if (!isEncryptedData(raw)) return JSON.parse(raw);
+  if (!_sessionPassphrase) throw new Error('Unlock the vault before accessing labels.');
+  return JSON.parse(await decrypt(raw, _sessionPassphrase));
+}
+
+export async function loadNoteLabels(): Promise<string[]> {
+  const [saved, notes] = await Promise.all([loadNoteLabelCatalog(), loadRawNotes()]);
+  const labels = new Map(saved.map(label => [noteLabelKey(label), label]));
+  for (const note of notes) {
+    if (note.isPasswordProtected) continue;
+    for (const label of note.labels ?? []) {
+      const key = noteLabelKey(label);
+      if (!labels.has(key)) labels.set(key, label);
+    }
+  }
+  return [...labels.values()];
+}
+
+export function createNoteLabel(name: string): Promise<string> {
+  return queueNoteWrite(async () => {
+    const label = normalizeLabelName(name);
+    if (!label || label.length > 40) throw new Error('Enter a label name with 1 to 40 characters.');
+
+    const saved = await loadNoteLabelCatalog();
+    const key = noteLabelKey(label);
+    const existing = saved.find(item => noteLabelKey(item) === key);
+    if (existing) return existing;
+
+    const encode = await getVaultEncoder();
+    await AsyncStorage.setItem(LABELS_KEY, await encode([...saved, label]));
+    return label;
+  });
+}
+
+export function moveNoteLabel(name: string, direction: -1 | 1): Promise<string[]> {
+  return queueNoteWrite(async () => {
+    const labels = await loadNoteLabels();
+    const key = noteLabelKey(name);
+    const index = labels.findIndex(label => noteLabelKey(label) === key);
+    const destination = index + direction;
+    if (index === -1 || destination < 0 || destination >= labels.length) return labels;
+
+    [labels[index], labels[destination]] = [labels[destination], labels[index]];
+    const encode = await getVaultEncoder();
+    await AsyncStorage.setItem(LABELS_KEY, await encode(labels));
+    return labels;
+  });
+}
+
+export function deleteNoteLabel(name: string): Promise<string[]> {
+  return queueNoteWrite(async () => {
+    const encode = await getVaultEncoder();
+    const [catalog, notes] = await Promise.all([loadNoteLabelCatalog(), loadRawNotes()]);
+    const key = noteLabelKey(name);
+    const labels = catalog.filter(label => noteLabelKey(label) !== key);
+    const lastModified = new Date().toISOString();
+    let notesChanged = false;
+    const updatedNotes = notes.map(note => {
+      const remaining = note.labels?.filter(label => noteLabelKey(label) !== key);
+      if (remaining?.length === note.labels?.length) return note;
+      notesChanged = true;
+      return { ...note, labels: remaining, lastModified };
+    });
+
+    const changes: [string, string][] = [[LABELS_KEY, await encode(labels)]];
+    if (notesChanged) changes.push([NOTES_KEY, await encode(updatedNotes)]);
+    await AsyncStorage.multiSet(changes);
+    if (notesChanged) {
+      _notesCache = updatedNotes;
+      notesChangeCallback?.(updatedNotes.filter(note => !note.archived));
+    }
+    return labels;
+  });
+}
+
 export async function deleteNote(id: string): Promise<boolean> {
   return deleteNotes([id]);
 }
 
 export async function deleteNotes(ids: string[]): Promise<boolean> {
-  try {
+  return queueNoteWrite(async () => {
     if (ids.length === 0) return true;
     const selected = new Set(ids);
     const notes = await loadRawNotes();
@@ -391,19 +551,19 @@ export async function deleteNotes(ids: string[]): Promise<boolean> {
     const passwords = await loadRawPasswords();
     if (passwords.length > 0) {
       const filteredPasswords = passwords.filter(p => !p.noteId || !selected.has(p.noteId));
-      if (filteredPasswords.length !== passwords.length) await saveRawPasswords(filteredPasswords);
+      if (filteredPasswords.length !== passwords.length) await writeRawPasswords(filteredPasswords);
     }
     console.log('Notes deleted:', ids);
     notesChangeCallback?.(updatedNotes.filter(n => !n.archived));
     return true;
-  } catch (error) {
+  }).catch(error => {
     console.error('Error deleting notes:', error);
     return false;
-  }
+  });
 }
 
 export async function updateNote(updatedNote: Note): Promise<boolean> {
-  try {
+  return queueNoteWrite(async () => {
     const notes = await loadRawNotes();
     const updatedNotes = notes.map(note =>
       note.id === updatedNote.id ? updatedNote : note
@@ -412,10 +572,10 @@ export async function updateNote(updatedNote: Note): Promise<boolean> {
     console.log('Note updated:', updatedNote.id);
     notesChangeCallback?.(updatedNotes.filter(n => !n.archived));
     return true;
-  } catch (error) {
+  }).catch(error => {
     console.error('Error updating note:', error);
     return false;
-  }
+  });
 }
 
 export async function togglePinNote(id: string): Promise<boolean> {
@@ -423,7 +583,7 @@ export async function togglePinNote(id: string): Promise<boolean> {
 }
 
 export async function togglePinNotes(ids: string[]): Promise<boolean> {
-  try {
+  return queueNoteWrite(async () => {
     if (ids.length === 0) return true;
     const selected = new Set(ids);
     const notes = await loadRawNotes();
@@ -434,16 +594,16 @@ export async function togglePinNotes(ids: string[]): Promise<boolean> {
     await saveRawNotes(updatedNotes);
     notesChangeCallback?.(updatedNotes.filter(n => !n.archived));
     return true;
-  } catch (error) {
+  }).catch(error => {
     console.error('Error toggling pin:', error);
     return false;
-  }
+  });
 }
 
 // ─── Archive helpers ─────────────────────────────────────────────────
 
 export async function archiveNotes(ids: string[]): Promise<boolean> {
-  try {
+  return queueNoteWrite(async () => {
     if (ids.length === 0) return true;
     const selected = new Set(ids);
     const notes = await loadRawNotes();
@@ -457,14 +617,14 @@ export async function archiveNotes(ids: string[]): Promise<boolean> {
     // Notify with only active notes
     notesChangeCallback?.(updatedNotes.filter(n => !n.archived));
     return true;
-  } catch (error) {
+  }).catch(error => {
     console.error('Error archiving notes:', error);
     return false;
-  }
+  });
 }
 
 export async function unarchiveNotes(ids: string[]): Promise<boolean> {
-  try {
+  return queueNoteWrite(async () => {
     if (ids.length === 0) return true;
     const selected = new Set(ids);
     const notes = await loadRawNotes();
@@ -477,10 +637,10 @@ export async function unarchiveNotes(ids: string[]): Promise<boolean> {
     console.log('Notes unarchived:', ids);
     notesChangeCallback?.(updatedNotes.filter(n => !n.archived));
     return true;
-  } catch (error) {
+  }).catch(error => {
     console.error('Error unarchiving notes:', error);
     return false;
-  }
+  });
 }
 
 export async function loadArchivedNotes(): Promise<Note[]> {
@@ -501,23 +661,12 @@ export async function upsertNotePasswordInManager(
   password: string
 ): Promise<void> {
   try {
-    let passwords = await loadRawPasswords();
-    const existing = passwords.findIndex(p => p.noteId === noteId);
-    if (existing !== -1) {
-      passwords[existing] = {
-        ...passwords[existing],
-        lastModified: new Date().toISOString(),
-        title: noteTitle,
-        password,
-        date: new Date().toLocaleDateString(),
-      };
-    } else {
-      passwords = [
-        { id: Date.now().toString(), title: noteTitle, password, date: new Date().toLocaleDateString(), noteId, category: 'Note', lastModified: new Date().toISOString() },
-        ...passwords,
-      ];
-    }
-    await saveRawPasswords(passwords);
+    await updateSavedPasswords(passwords => {
+      const existing = passwords.find(item => item.noteId === noteId);
+      const fields = { title: noteTitle, password, date: new Date().toLocaleDateString(), lastModified: new Date().toISOString() };
+      if (existing) return passwords.map(item => item === existing ? { ...item, ...fields } : item);
+      return [{ id: Date.now().toString(), noteId, category: 'Note', ...fields }, ...passwords];
+    });
   } catch (error) {
     console.error('Error upserting note password:', error);
   }
@@ -525,10 +674,10 @@ export async function upsertNotePasswordInManager(
 
 export async function deleteNotePasswordFromManager(noteId: string): Promise<void> {
   try {
-    const passwords = await loadRawPasswords();
-    if (passwords.length === 0) return;
-    const filtered = passwords.filter(p => p.noteId !== noteId);
-    await saveRawPasswords(filtered);
+    await updateSavedPasswords(passwords => {
+      const filtered = passwords.filter(p => p.noteId !== noteId);
+      return filtered.length === passwords.length ? passwords : filtered;
+    });
   } catch (error) {
     console.error('Error deleting note password:', error);
   }

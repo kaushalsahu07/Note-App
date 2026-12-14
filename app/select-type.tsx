@@ -3,11 +3,12 @@ import { View, Text, TouchableOpacity, StyleSheet, Pressable } from 'react-nativ
 import { useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import Animated, {
-    FadeInDown, FadeInUp,
+    FadeInDown,
     useSharedValue, useAnimatedStyle, withSpring
 } from 'react-native-reanimated';
 import { Colors } from '../constants/Colors';
-import { useTheme } from '../context/ThemeContext';
+import { useNotebookTheme, notebookTypography, NOTEBOOK_COLORS, NOTEBOOK_INK } from '../context/NotebookTheme';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 
 type OptionConfig = {
@@ -15,7 +16,6 @@ type OptionConfig = {
     label: string;
     description: string;
     route: string;
-    color: string;
     bg: string;
 };
 
@@ -23,27 +23,22 @@ const OPTIONS: OptionConfig[] = [
     {
         icon: 'document-text',
         label: 'Note',
-        description: 'Capture thoughts, ideas & rich text',
+        description: 'Write a note',
         route: '/new',
-        color: '#5E7AFF',
-        bg: 'rgba(94, 122, 255, 0.12)',
+        bg: NOTEBOOK_COLORS[2],
     },
     {
         icon: 'checkbox',
         label: 'To-Do List',
-        description: 'Organize tasks and track progress',
+        description: 'Add tasks you can check off',
         route: '/new-todo',
-        color: '#14B8A6',
-        bg: 'rgba(20, 184, 166, 0.12)',
+        bg: NOTEBOOK_COLORS[1],
     },
 ];
 
-function OptionItem({ option, delay, onPress }: { option: OptionConfig; delay: number; onPress: () => void }) {
+function OptionItem({ option, delay, onPress, styles }: { option: OptionConfig; delay: number; onPress: () => void; styles: ReturnType<typeof makeStyles> }) {
     const scale = useSharedValue(1);
     const animStyle = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
-    const { colors } = useTheme();
-    const styles = useMemo(() => makeStyles(colors), [colors]);
-
     return (
         <Animated.View
             entering={FadeInDown.delay(delay).duration(500)}
@@ -51,14 +46,15 @@ function OptionItem({ option, delay, onPress }: { option: OptionConfig; delay: n
         >
             <Animated.View style={animStyle}>
                 <Pressable
-                    style={[styles.optionCard, { borderColor: `${option.color}35` }]}
+                    style={[styles.optionCard, { backgroundColor: option.bg }]}
+                    accessibilityRole="button"
                     onPressIn={() => { scale.value = withSpring(0.97, { damping: 15 }); }}
                     onPressOut={() => { scale.value = withSpring(1, { damping: 12 }); }}
                     onPress={onPress}
                 >
                     {/* Icon */}
-                    <View style={[styles.optionIconWrap, { backgroundColor: option.bg }]}>
-                        <Ionicons name={option.icon as any} size={28} color={option.color} />
+                    <View style={styles.optionIconWrap}>
+                        <Ionicons name={option.icon as any} size={28} color={NOTEBOOK_INK} />
                     </View>
 
                     {/* Text */}
@@ -68,8 +64,8 @@ function OptionItem({ option, delay, onPress }: { option: OptionConfig; delay: n
                     </View>
 
                     {/* Arrow */}
-                    <View style={[styles.arrowWrap, { backgroundColor: option.bg }]}>
-                        <Ionicons name="arrow-forward" size={16} color={option.color} />
+                    <View style={styles.arrowWrap}>
+                        <Ionicons name="arrow-forward" size={16} color={NOTEBOOK_INK} />
                     </View>
                 </Pressable>
             </Animated.View>
@@ -79,8 +75,9 @@ function OptionItem({ option, delay, onPress }: { option: OptionConfig; delay: n
 
 export default function SelectTypeScreen() {
     const router = useRouter();
-    const { colors, isDark } = useTheme();
-    const styles = useMemo(() => makeStyles(colors), [colors]);
+    const { colors, isDark, fontsLoaded } = useNotebookTheme();
+    const { top } = useSafeAreaInsets();
+    const styles = useMemo(() => makeStyles(colors, fontsLoaded, top), [colors, fontsLoaded, top]);
 
     return (
         <View style={styles.container}>
@@ -88,16 +85,14 @@ export default function SelectTypeScreen() {
 
             {/* Header */}
             <Animated.View entering={FadeInDown.duration(500)} style={styles.header}>
-                <Animated.View style={styles.headerGlow} />
-                <TouchableOpacity style={styles.closeBtn} onPress={() => router.back()} activeOpacity={0.85}>
+                <TouchableOpacity style={styles.closeBtn} accessibilityRole="button" accessibilityLabel="Close" onPress={() => router.back()} activeOpacity={0.85}>
                     <Ionicons name="close" size={20} color={colors.icon} />
                 </TouchableOpacity>
             </Animated.View>
 
             {/* Title */}
             <Animated.View entering={FadeInDown.delay(100).duration(600)} style={styles.titleSection}>
-                <Text style={styles.titleLabel}>Create new</Text>
-                <Text style={styles.titleMain}>What are you{'\n'}making today?</Text>
+                <Text accessibilityRole="header" style={styles.titleMain}>Create new</Text>
             </Animated.View>
 
             {/* Options */}
@@ -106,21 +101,21 @@ export default function SelectTypeScreen() {
                     <OptionItem
                         key={opt.label}
                         option={opt}
+                        styles={styles}
                         delay={200 + i * 100}
                         onPress={() => router.push(opt.route as any)}
                     />
                 ))}
             </View>
 
-            {/* Bottom ambient glow */}
-            <Animated.View entering={FadeInUp.delay(500).duration(800)} style={styles.bottomGlow} />
         </View>
     );
 }
 
 type ThemeColors = typeof Colors.dark;
 
-function makeStyles(colors: ThemeColors) {
+function makeStyles(colors: ThemeColors, fontsLoaded: boolean, top: number) {
+  const { bold, regular } = notebookTypography(fontsLoaded);
   return StyleSheet.create({
     container: {
         flex: 1,
@@ -131,18 +126,8 @@ function makeStyles(colors: ThemeColors) {
         alignItems: 'center',
         justifyContent: 'flex-end',
         paddingHorizontal: 22,
-        paddingTop: 62,
+        paddingTop: top + 12,
         paddingBottom: 8,
-    },
-    headerGlow: {
-        position: 'absolute',
-        top: -40,
-        left: '30%',
-        width: 200,
-        height: 200,
-        borderRadius: 100,
-        backgroundColor: colors.accent,
-        opacity: 0.07,
     },
     closeBtn: {
         width: 42,
@@ -159,15 +144,9 @@ function makeStyles(colors: ThemeColors) {
         paddingBottom: 36,
         paddingTop: 16,
     },
-    titleLabel: {
-        fontSize: 14,
-        fontWeight: '600',
-        color: colors.accent,
-        marginBottom: 8,
-    },
     titleMain: {
         fontSize: 40,
-        fontWeight: '800',
+        ...bold,
         color: colors.text,
         letterSpacing: -1.5,
         lineHeight: 48,
@@ -186,21 +165,13 @@ function makeStyles(colors: ThemeColors) {
         backgroundColor: colors.surfaceSolid,
         borderRadius: 24,
         padding: 18,
-        borderWidth: 1.5,
         gap: 16,
         overflow: 'hidden',
     },
-    accentLine: {
-        position: 'absolute',
-        left: 0,
-        top: '15%',
-        bottom: '15%',
-        width: 3.5,
-        borderRadius: 2,
-    },
     optionIconWrap: {
-        width: 60,
-        height: 60,
+        backgroundColor: '#2420230E',
+        width: 48,
+        height: 48,
         borderRadius: 18,
         justifyContent: 'center',
         alignItems: 'center',
@@ -210,14 +181,15 @@ function makeStyles(colors: ThemeColors) {
     },
     optionLabel: {
         fontSize: 20,
-        fontWeight: '700',
-        color: colors.text,
+        ...bold,
+        color: NOTEBOOK_INK,
         marginBottom: 4,
         letterSpacing: -0.5,
     },
     optionDesc: {
+        ...regular,
         fontSize: 13,
-        color: colors.icon,
+        color: '#50464C',
         lineHeight: 19,
     },
     arrowWrap: {
@@ -226,16 +198,6 @@ function makeStyles(colors: ThemeColors) {
         borderRadius: 18,
         justifyContent: 'center',
         alignItems: 'center',
-    },
-    bottomGlow: {
-        position: 'absolute',
-        bottom: -30,
-        alignSelf: 'center',
-        width: 280,
-        height: 100,
-        backgroundColor: colors.accentSecondary,
-        opacity: 0.07,
-        borderRadius: 100,
     },
   });
 }

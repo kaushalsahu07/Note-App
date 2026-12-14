@@ -7,8 +7,10 @@ import Animated, {
   useAnimatedStyle, useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
-import { Colors, NOTE_COLORS, NOTE_BORDER_COLORS, NOTE_ACCENT_COLORS } from '../constants/Colors';
+import { Colors, NOTE_COLORS, NOTE_BORDER_COLORS, NOTE_ACCENT_COLORS, NOTEBOOK_COLORS, getNoteColorIndex } from '../constants/Colors';
 import { useTheme } from '../context/ThemeContext';
+
+import { NOTEBOOK_INK, notebookTypography } from '../context/NotebookTheme';
 
 interface NoteCardProps {
   note: Note;
@@ -18,15 +20,23 @@ interface NoteCardProps {
   isSelectionMode?: boolean;
   onTaskToggle?: (noteId: string, taskId: string) => void;
   index?: number;
+  variant?: 'notebook';
+  fontsLoaded?: boolean;
+  wide?: boolean;
 }
 
 function NoteCard({
   note, onPress, onLongPress,
   isSelected = false, isSelectionMode = false,
-  onTaskToggle, index = 0,
+  onTaskToggle, index = 0, variant, fontsLoaded = false, wide = false,
 }: NoteCardProps) {
-  const { colors } = useTheme();
-  const styles = useMemo(() => makeStyles(colors), [colors]);
+  const { colors: theme } = useTheme();
+  const notebook = variant === 'notebook';
+  const colors = useMemo(() => notebook ? {
+    ...theme, text: NOTEBOOK_INK, icon: '#50464C', border: '#24202326', success: '#315C40',
+  } : theme, [notebook, theme]);
+  const customFont = notebook && fontsLoaded;
+  const styles = useMemo(() => makeStyles(colors, customFont), [colors, customFont]);
   // ─── Animation values ──────────────────────────────────────
   const scale = useSharedValue(1);
 
@@ -42,19 +52,16 @@ function NoteCard({
   };
 
   // ─── Colors ────────────────────────────────────────────────
-  const colorIndex = useMemo(() => {
-    if (!note.color) return index % NOTE_COLORS.length;
-    const foundIndex = NOTE_COLORS.indexOf(note.color);
-    return foundIndex !== -1 ? foundIndex : (index % NOTE_COLORS.length);
-  }, [note.color, index]);
+  const colorIndex = getNoteColorIndex(note.color, note.id);
 
   const cardBg = NOTE_COLORS[colorIndex];
   const cardBorder = NOTE_BORDER_COLORS[colorIndex];
-  const accent = NOTE_ACCENT_COLORS[colorIndex];
+  const accent = notebook ? NOTEBOOK_INK : NOTE_ACCENT_COLORS[colorIndex];
+  const paper = NOTEBOOK_COLORS[colorIndex];
 
   // ─── Task stats ────────────────────────────────────────────
   const totalCount = note.tasks?.length ?? 0;
-  const completedCount = note.tasks?.filter((t: any) => t.completed).length ?? 0;
+  const completedCount = note.tasks?.filter(task => task.completed).length ?? 0;
   const progressPct = totalCount > 0 ? completedCount / totalCount : 0;
   const allDone = totalCount > 0 && completedCount === totalCount;
 
@@ -73,9 +80,12 @@ function NoteCard({
           style={[
             styles.card,
             { borderColor: isSelected ? accent : note.pinned ? accent : cardBorder },
-            isSelected && styles.selectedCard,
             note.pinned && styles.pinnedCard,
+            notebook && styles.notebookCard,
+            notebook && { backgroundColor: paper, borderColor: isSelected ? NOTEBOOK_INK : 'transparent' },
+            notebook && wide && styles.wideCard,
           ]}
+          accessibilityState={{ selected: isSelectionMode ? isSelected : undefined }}
           onPress={() => onPress(note)}
           onPressIn={handlePressIn}
           onPressOut={handlePressOut}
@@ -83,12 +93,12 @@ function NoteCard({
           delayLongPress={350}
         >
           {/* Solid base + subtle color tint overlay */}
-          <View style={[styles.colorOverlay, { backgroundColor: cardBg }]} />
+          {!notebook && <View style={[styles.colorOverlay, { backgroundColor: cardBg }]} />}
 
           {/* ── Header row: icon badge + pin + delete ─────────── */}
-          <View style={styles.headerRow}>
+          {(!notebook || note.pinned) && <View style={styles.headerRow}>
             <View style={styles.headerLeft}>
-              <View style={[styles.typePill, { backgroundColor: `${accent}20`, borderColor: `${accent}40` }]}>
+              {!notebook && <View style={[styles.typePill, { backgroundColor: `${accent}20`, borderColor: `${accent}40` }]}>
                 <Ionicons
                   name={note.tasks ? 'checkbox' : 'document-text'}
                   size={11}
@@ -97,7 +107,7 @@ function NoteCard({
                 <Text style={[styles.typePillText, { color: accent }]}>
                   {note.tasks ? 'List' : 'Note'}
                 </Text>
-              </View>
+              </View>}
               {note.pinned && (
                 <View style={[styles.pinnedBadgeWrap, { backgroundColor: `${accent}20`, borderColor: `${accent}40` }]}>
                   <Ionicons name="pin" size={10} color={accent} />
@@ -109,18 +119,17 @@ function NoteCard({
                 </View>
               )}
             </View>
-
-
-            {/* Selection checkbox */}
-            {isSelectionMode && (
-              <View style={[styles.checkbox, isSelected && { backgroundColor: accent, borderColor: accent }]}>
-                {isSelected && <Ionicons name="checkmark" size={12} color="#fff" />}
-              </View>
-            )}
-          </View>
+          </View>}
 
           {/* ── Title ─────────────────────────────────────────── */}
-          <Text style={styles.title} numberOfLines={2}>{note.title}</Text>
+          <Text style={[styles.title, notebook && styles.notebookTitle]} numberOfLines={2}>{note.title}</Text>
+
+          {!note.isPasswordProtected && !!note.labels?.length && (
+            <View style={styles.labelRow}>
+              <Ionicons name="pricetag-outline" size={12} color={colors.icon} />
+              <Text style={styles.labelText} numberOfLines={1}>{note.labels.join(', ')}</Text>
+            </View>
+          )}
 
           {/* ── Body: note content OR task list ───────────────── */}
           {note.isPasswordProtected ? (
@@ -130,16 +139,25 @@ function NoteCard({
             </View>
           ) : note.tasks ? (
             <View style={styles.tasksWrap}>
+              {notebook && (
+                <Text style={styles.notebookProgress}>
+                  {totalCount ? completedCount + ' of ' + totalCount + ' done' : 'No tasks'}
+                </Text>
+              )}
               {note.tasks.slice(0, 4).map((task) => (
                 <TouchableOpacity
                   key={task.id}
-                  style={styles.taskRow}
+                  style={[styles.taskRow, notebook && styles.notebookTask]}
                   onPress={(e) => { e?.stopPropagation?.(); onTaskToggle?.(note.id, task.id); }}
                   activeOpacity={0.7}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: task.completed }}
+                  accessibilityLabel={task.text}
                 >
                   {/* Custom checkbox */}
                   <View style={[
                     styles.taskCheck,
+                    notebook && styles.notebookCheck,
                     { borderColor: task.completed ? accent : `${accent}60` },
                     task.completed && { backgroundColor: accent },
                   ]}>
@@ -174,14 +192,16 @@ function NoteCard({
                       ]}
                     />
                   </View>
-                  <Text style={[styles.progressLabel, { color: allDone ? colors.success : accent }]}>
-                    {completedCount}/{totalCount}
-                  </Text>
+                  {!notebook && (
+                    <Text style={[styles.progressLabel, { color: allDone ? colors.success : accent }]}>
+                      {completedCount}/{totalCount}
+                    </Text>
+                  )}
                 </View>
               )}
             </View>
           ) : (
-            <Text style={styles.body} numberOfLines={5}>{note.content}</Text>
+            <Text style={styles.body} numberOfLines={notebook && wide ? 3 : 5}>{note.content}</Text>
           )}
 
           {/* ── Footer ────────────────────────────────────────── */}
@@ -208,6 +228,15 @@ function NoteCard({
               </View>
             )}
           </View>
+
+          {isSelectionMode && (
+            <View
+              pointerEvents="none"
+              style={[styles.checkbox, notebook && styles.notebookCheckbox, isSelected && { backgroundColor: accent, borderColor: accent }]}
+            >
+              {isSelected && <Ionicons name="checkmark" size={12} color="#fff" />}
+            </View>
+          )}
         </Pressable>
       </Animated.View>
     </Animated.View>
@@ -218,7 +247,8 @@ export default React.memo(NoteCard);
 
 type ThemeColors = typeof Colors.dark;
 
-function makeStyles(colors: ThemeColors) {
+function makeStyles(colors: ThemeColors, customFont: boolean) {
+  const { bold, regular } = notebookTypography(customFont);
   return StyleSheet.create({
     wrapper: {
       flex: 1,
@@ -243,24 +273,26 @@ function makeStyles(colors: ThemeColors) {
       backgroundColor: colors.cardBase,
     },
 
+    notebookCard: {
+      borderRadius: 22,
+      padding: 14,
+      paddingTop: 15,
+      borderWidth: 1,
+    },
+
+    wideCard: { minHeight: 118 },
+
+    notebookTitle: {
+      fontSize: 17,
+      ...bold,
+      fontWeight: customFont ? 'normal' : '700',
+      lineHeight: 23,
+      marginEnd: 28,
+    },
+
     colorOverlay: {
       ...StyleSheet.absoluteFill,
       borderRadius: 20,
-    },
-
-    selectedCard: {
-      borderWidth: 2,
-    },
-
-    // ─── Top stripe ──────────────────────────────────────────────
-    topStripe: {
-      position: 'absolute',
-      top: 0,
-      left: 0,
-      right: 0,
-      height: 3.5,
-      borderTopLeftRadius: 20,
-      borderTopRightRadius: 20,
     },
 
     // ─── Header ─────────────────────────────────────────────────
@@ -349,6 +381,9 @@ function makeStyles(colors: ThemeColors) {
     },
 
     checkbox: {
+      position: 'absolute',
+      top: 18,
+      end: 14,
       width: 22,
       height: 22,
       borderRadius: 11,
@@ -357,6 +392,8 @@ function makeStyles(colors: ThemeColors) {
       justifyContent: 'center',
       alignItems: 'center',
     },
+
+    notebookCheckbox: { top: 15 },
 
     // ─── Title ──────────────────────────────────────────────────
     title: {
@@ -368,8 +405,12 @@ function makeStyles(colors: ThemeColors) {
       lineHeight: 21,
     },
 
+    labelRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginBottom: 8 },
+    labelText: { ...regular, flexShrink: 1, fontSize: 11, color: colors.icon },
+
     // ─── Note body ──────────────────────────────────────────────
     body: {
+      ...regular,
       fontSize: 12.5,
       color: colors.icon,
       lineHeight: 19,
@@ -402,6 +443,17 @@ function makeStyles(colors: ThemeColors) {
       gap: 8,
     },
 
+    notebookProgress: { ...regular, fontSize: 12, color: colors.icon, marginBottom: 3 },
+    notebookCheck: { borderRadius: 8 },
+
+    notebookTask: {
+      backgroundColor: '#2420230E',
+      borderRadius: 16,
+      paddingVertical: 5,
+      minHeight: 34,
+      paddingHorizontal: 8,
+    },
+
     taskCheck: {
       width: 15,
       height: 15,
@@ -413,10 +465,11 @@ function makeStyles(colors: ThemeColors) {
     },
 
     taskText: {
+      ...regular,
       fontSize: 12,
       color: colors.text,
       flex: 1,
-      fontWeight: '500',
+      fontWeight: customFont ? 'normal' : '500',
       lineHeight: 17,
     },
 
@@ -473,9 +526,10 @@ function makeStyles(colors: ThemeColors) {
     },
 
     dateText: {
+      ...regular,
       fontSize: 10,
       color: colors.icon,
-      fontWeight: '500',
+      fontWeight: customFont ? 'normal' : '500',
       opacity: 0.75,
     },
 

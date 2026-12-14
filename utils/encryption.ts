@@ -1,44 +1,37 @@
 import { scryptAsync } from '@noble/hashes/scrypt';
 import * as Crypto from 'expo-crypto';
+import { nativeScrypt, type ScryptOptions } from './nativeScrypt';
 
 // ─── Constants ───────────────────────────────────────────────────────
 const E2EE_PREFIX = 'e2ee:v1:';
+const E2EE_V2_PREFIX = 'e2ee:v2:';
+const E2EE_V3_PREFIX = 'e2ee:v3:';
 const SALT_LENGTH = 16;
 
 // ─── Session key cache ───────────────────────────────────────────────
-// Derived key is cached in memory so key derivation only happens ONCE
-// per session (at unlock time). All subsequent encrypt/decrypt use the
-// cached key instantly.
+// The legacy v1 key is derived only when reading a v1 payload.
 let _cachedKey: Uint8Array | null = null;
 let _cachedPassphrase: string | null = null;
-
-/**
- * Pre-derive and cache the session key. Call this once at unlock time.
- * Uses a fixed salt derived from the passphrase itself so the key is
- * deterministic for a given passphrase.
- */
-export async function precomputeSessionKey(passphrase: string): Promise<void> {
-  if (_cachedPassphrase === passphrase && _cachedKey) return; // already cached
-  const fixedSalt = fromHex(
-    await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, 'e2ee-salt:' + passphrase)
-  ).slice(0, SALT_LENGTH);
-  _cachedKey = await deriveKeyFast(passphrase, fixedSalt);
-  _cachedPassphrase = passphrase;
-}
+const keyCache = new Map<string, Crypto.AESEncryptionKey>();
+let latestV3: { passphrase: string; salt: string } | null = null;
 
 /** Clear the cached key (on logout / disable E2EE) */
 export function clearSessionKey() {
-  cachedV2 = null;
+  keyCache.clear();
+  latestV3 = null;
   _cachedKey = null;
   _cachedPassphrase = null;
 }
 
-/** Get the cached key, or derive one on-the-fly (slow fallback) */
 async function getKey(passphrase: string): Promise<Uint8Array> {
   if (_cachedPassphrase === passphrase && _cachedKey) return _cachedKey;
-  // Fallback: derive inline (happens only if precompute wasn't called)
-  await precomputeSessionKey(passphrase);
-  return _cachedKey!;
+  const fixedSalt = fromHex(
+    await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, 'e2ee-salt:' + passphrase)
+  ).slice(0, SALT_LENGTH);
+  const key = await deriveKeyFast(passphrase, fixedSalt);
+  _cachedKey = key;
+  _cachedPassphrase = passphrase;
+  return key;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────
@@ -221,27 +214,86 @@ async function decryptBytes(ciphertext: Uint8Array, key: Uint8Array, iv: Uint8Ar
 
 // ─── Public API ──────────────────────────────────────────────────────
 
-/**
- * Encrypt a plaintext string with a passphrase.
- * Uses the cached session key if available (instant).
- * Returns: `e2ee:v1:<iv_b64>:<hmac_hex>:<ciphertext_b64>`
- */
-let cachedV2: { passphrase: string; salt: string; key: Crypto.AESEncryptionKey } | null = null;
+const V2_SCRYPT_OPTIONS: ScryptOptions = { N: 32768, r: 8, p: 1, dkLen: 32 };
+const V3_SCRYPT_OPTIONS: ScryptOptions = { N: 512, r: 8, p: 1, dkLen: 32 };
 
-async function deriveV2(passphrase: string, salt: string) {
-  if (cachedV2?.passphrase === passphrase && cachedV2.salt === salt) return cachedV2.key;
-  const bytes = await scryptAsync(passphrase, fromBase64(salt), { N: 32768, r: 8, p: 1, dkLen: 32 });
-  const key = await Crypto.AESEncryptionKey.import(bytes);
-  bytes.fill(0);
-  cachedV2 = { passphrase, salt, key };
-  return key;
+async function deriveScryptKey(passphrase: string, salt: string, options: ScryptOptions) {
+  const saltBytes = fromBase64(salt);
+  const bytes = (await nativeScrypt(passphrase, saltBytes, options)) ??
+    await scryptAsync(passphrase, saltBytes, options);
+  try {
+    return await Crypto.AESEncryptionKey.import(bytes);
+  } finally {
+    bytes.fill(0);
+  }
+}
+
+async function getOrDeriveKey(version: 'v2' | 'v3', passphrase: string, salt: string, options: ScryptOptions) {
+  const cacheKey = JSON.stringify([version, passphrase, salt]);
+  const cached = keyCache.get(cacheKey);
+  if (cached) return { cacheKey, key: cached };
+  const key = await deriveScryptKey(passphrase, salt, options);
+  return { cacheKey, key };
+}
+
+// Keep the server's binary cloud:v2 container. A marker distinguishes password
+// backups from legacy ciphertext, which starts with a random IV.
+const CLOUD_MARKER = stringToBytes('NotesCloudV3');
+
+export function isPasswordBackup(bytes: Uint8Array) {
+  return CLOUD_MARKER.every((byte, index) => bytes[index] === byte);
+}
+
+async function cloudPasswordKey(password: string, salt: Uint8Array) {
+  return deriveScryptKey('notes-cloud-v3:' + password, toBase64(salt), V2_SCRYPT_OPTIONS);
+}
+
+export async function sealCloudBackup(compressed: Uint8Array, password: string) {
+  const salt = Crypto.getRandomBytes(SALT_LENGTH);
+  const key = await cloudPasswordKey(password, salt);
+  const sealed = await Crypto.aesEncryptAsync(compressed, key);
+  const ciphertext = fromBase64(await sealed.combined('base64'));
+  const bytes = new Uint8Array(CLOUD_MARKER.length + salt.length + ciphertext.length);
+  bytes.set(CLOUD_MARKER);
+  bytes.set(salt, CLOUD_MARKER.length);
+  bytes.set(ciphertext, CLOUD_MARKER.length + salt.length);
+  return 'cloud:v2:' + toBase64(bytes);
+}
+
+export function cloudBackupBytes(data: string) {
+  return fromBase64(data.slice('cloud:v2:'.length));
+}
+
+export async function openPasswordBackup(bytes: Uint8Array, password: string) {
+  const offset = CLOUD_MARKER.length + SALT_LENGTH;
+  const salt = bytes.slice(CLOUD_MARKER.length, offset);
+  const key = await cloudPasswordKey(password, salt);
+  return Crypto.aesDecryptAsync(Crypto.AESSealedData.fromCombined(bytes.slice(offset)), key);
 }
 
 export async function encrypt(plaintext: string, passphrase: string): Promise<string> {
-  const salt = cachedV2?.passphrase === passphrase ? cachedV2.salt : toBase64(Crypto.getRandomBytes(16));
-  const key = await deriveV2(passphrase, salt);
+  const salt = latestV3?.passphrase === passphrase ? latestV3.salt : toBase64(Crypto.getRandomBytes(16));
+  const { cacheKey, key } = await getOrDeriveKey('v3', passphrase, salt, V3_SCRYPT_OPTIONS);
   const sealed = await Crypto.aesEncryptAsync(stringToBytes(plaintext), key);
-  return 'e2ee:v2:' + salt + ':' + await sealed.combined('base64');
+  const combined = await sealed.combined('base64');
+  keyCache.set(cacheKey, key);
+  latestV3 = { passphrase, salt };
+  return E2EE_V3_PREFIX + salt + ':' + combined;
+}
+
+async function decryptScrypt(version: 'v2' | 'v3', encoded: string, passphrase: string, options: ScryptOptions) {
+  const [salt, combined] = encoded.slice(8).split(':');
+  if (!salt || !combined) {
+    throw new Error('Invalid E2EE data format');
+  }
+  const sealed = Crypto.AESSealedData.fromCombined(combined);
+  const { cacheKey, key } = await getOrDeriveKey(version, passphrase, salt, options);
+  const plaintext = bytesToString(await Crypto.aesDecryptAsync(sealed, key));
+  keyCache.set(cacheKey, key);
+  if (version === 'v3') {
+    latestV3 = { passphrase, salt };
+  }
+  return plaintext;
 }
 
 /**
@@ -250,10 +302,11 @@ export async function encrypt(plaintext: string, passphrase: string): Promise<st
  * Throws if authentication fails or data is corrupted.
  */
 export async function decrypt(encoded: string, passphrase: string): Promise<string> {
-  if (encoded.startsWith('e2ee:v2:')) {
-    const [salt, combined] = encoded.slice(8).split(':');
-    const key = await deriveV2(passphrase, salt);
-    return bytesToString(await Crypto.aesDecryptAsync(Crypto.AESSealedData.fromCombined(combined), key));
+  if (encoded.startsWith(E2EE_V3_PREFIX)) {
+    return decryptScrypt('v3', encoded, passphrase, V3_SCRYPT_OPTIONS);
+  }
+  if (encoded.startsWith(E2EE_V2_PREFIX)) {
+    return decryptScrypt('v2', encoded, passphrase, V2_SCRYPT_OPTIONS);
   }
   if (!isEncryptedData(encoded)) {
     throw new Error('Data is not in E2EE format');
@@ -305,13 +358,14 @@ export async function decryptObject<T>(encrypted: string, passphrase: string): P
  * Check if a value looks like E2EE-encrypted data.
  */
 export function isEncryptedData(data: unknown): boolean {
-  return typeof data === 'string' && (data.startsWith(E2EE_PREFIX) || data.startsWith('e2ee:v2:'));
+  return typeof data === 'string' && (
+    data.startsWith(E2EE_PREFIX) ||
+    data.startsWith(E2EE_V2_PREFIX) ||
+    data.startsWith(E2EE_V3_PREFIX)
+  );
 }
 
-/**
- * Hash a passphrase for verification storage (NOT used as encryption key).
- * Uses double SHA-256 with a fixed domain separator.
- */
+/** Create the authenticated marker used for passphrase verification. */
 export async function hashPassphrase(passphrase: string): Promise<string> {
   return encrypt('vault-verifier', passphrase);
 }
@@ -331,9 +385,19 @@ async function legacyPassphraseHash(passphrase: string) {
  * Verify a passphrase against a stored hash.
  */
 export async function verifyPassphraseHash(passphrase: string, storedHash: string): Promise<boolean> {
-  if (storedHash.startsWith('e2ee:v2:')) {
-    try { return await decrypt(storedHash, passphrase) === 'vault-verifier'; }
-    catch { return false; }
+  if (storedHash.startsWith(E2EE_V3_PREFIX)) {
+    try {
+      return await decryptScrypt('v3', storedHash, passphrase, V3_SCRYPT_OPTIONS) === 'vault-verifier';
+    } catch {
+      return false;
+    }
+  }
+  if (storedHash.startsWith(E2EE_V2_PREFIX)) {
+    try {
+      return await decryptScrypt('v2', storedHash, passphrase, V2_SCRYPT_OPTIONS) === 'vault-verifier';
+    } catch {
+      return false;
+    }
   }
   const computed = await legacyPassphraseHash(passphrase);
   return computed === storedHash;

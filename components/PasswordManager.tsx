@@ -6,21 +6,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as LocalAuthentication from 'expo-local-authentication';
 import Animated, { FadeInDown, ZoomIn } from 'react-native-reanimated';
 import { Colors } from '../constants/Colors';
-import { useTheme } from '../context/ThemeContext';
+import { useNotebookTheme, notebookTypography, NOTEBOOK_ACTION, NOTEBOOK_INK, NOTEBOOK_COLORS } from '../context/NotebookTheme';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { saveRawPasswords, getSessionPassphrase } from '../utils/storage';
+import { updateSavedPasswords, getSessionPassphrase, type SavedPassword } from '../utils/storage';
 import { decrypt, isEncryptedData } from '../utils/encryption';
-
-// ─── Types ──────────────────────────────────────────────────────────
-interface SavedPassword {
-  id: string;
-  title: string;
-  password: string;
-  date: string;
-  category?: string;
-  lastModified?: string;
-  noteId?: string;
-}
 
 const PASSWORDS_KEY = 'saved_passwords';
 const BIOMETRIC_ENABLED = 'biometric_enabled';
@@ -39,7 +28,11 @@ const categoryColor = (cat?: string) =>
   CATEGORY_COLORS[cat ?? 'General'] ?? '#5E7AFF';
 
 // ────────────────────────────────────────────────────────────────────
-export default function PasswordManager() {
+interface PasswordManagerProps {
+  renderTrigger?: (open: () => void, biometricEnabled: boolean) => React.ReactNode;
+}
+
+export default function PasswordManager({ renderTrigger }: PasswordManagerProps) {
   const [isVisible, setIsVisible] = useState(false);
   const [passwords, setPasswords] = useState<SavedPassword[]>([]);
   const [showPasswords, setShowPasswords] = useState<{ [k: string]: boolean }>({});
@@ -58,9 +51,9 @@ export default function PasswordManager() {
   const [isBioEnabled, setIsBioEnabled] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const { colors } = useTheme();
+  const { colors, fontsLoaded } = useNotebookTheme();
   const insets = useSafeAreaInsets();
-  const styles = useMemo(() => makeStyles(colors, insets.top), [colors, insets.top]);
+  const styles = useMemo(() => makeStyles(colors, fontsLoaded, insets.top), [colors, fontsLoaded, insets.top]);
 
   // ─── Init ────────────────────────────────────────────────────────
   useEffect(() => {
@@ -122,9 +115,8 @@ export default function PasswordManager() {
     }
   };
 
-  const persist = async (list: SavedPassword[]) => {
-    await saveRawPasswords(list);
-    setPasswords(list);
+  const persist = async (update: (current: SavedPassword[]) => SavedPassword[]) => {
+    setPasswords(await updateSavedPasswords(update));
   };
 
   const saveNew = async () => {
@@ -140,7 +132,7 @@ export default function PasswordManager() {
       category: newCategory.trim() || 'General',
       lastModified: new Date().toISOString(),
     };
-    await persist([entry, ...passwords]);
+    await persist(current => [entry, ...current]);
     resetAdd();
     Alert.alert('Saved', 'Password saved successfully');
   };
@@ -165,7 +157,7 @@ export default function PasswordManager() {
       Alert.alert('Error', 'Title and password are required');
       return;
     }
-    const updated = passwords.map(p =>
+    await persist(current => current.map(p =>
       p.id === editItem.id
         ? {
           ...p, title: editTitle.trim(), password: editPassword.trim(),
@@ -173,8 +165,7 @@ export default function PasswordManager() {
           lastModified: new Date().toISOString()
         }
         : p
-    );
-    await persist(updated);
+    ));
     closeEdit();
     Alert.alert('Updated', 'Password updated successfully');
   };
@@ -194,7 +185,7 @@ export default function PasswordManager() {
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete', style: 'destructive',
-        onPress: async () => { await persist(passwords.filter(p => p.id !== id)); },
+        onPress: async () => { await persist(current => current.filter(p => p.id !== id)); },
       },
     ]);
   };
@@ -300,19 +291,20 @@ export default function PasswordManager() {
   // ─── Render ──────────────────────────────────────────────────────
   return (
     <>
-      {/* Trigger button */}
-      <TouchableOpacity style={styles.managerBtn} onPress={handleOpen} activeOpacity={0.85}>
-        <View style={styles.managerBtnIcon}>
-          <Ionicons name="key" size={18} color={colors.accent} />
-        </View>
-        <Text style={styles.managerBtnText}>Password Manager</Text>
-        <View style={styles.managerBtnRight}>
-          {isBioSupported && isBioEnabled && (
-            <Ionicons name="finger-print" size={18} color={colors.accentSecondary} />
-          )}
-          <Ionicons name="chevron-forward" size={16} color={colors.icon} />
-        </View>
-      </TouchableOpacity>
+      {renderTrigger ? renderTrigger(handleOpen, isBioSupported && isBioEnabled) : (
+        <TouchableOpacity style={styles.managerBtn} onPress={handleOpen} activeOpacity={0.85}>
+          <View style={styles.managerBtnIcon}>
+            <Ionicons name="key" size={18} color={colors.accent} />
+          </View>
+          <Text style={styles.managerBtnText}>Password Manager</Text>
+          <View style={styles.managerBtnRight}>
+            {isBioSupported && isBioEnabled && (
+              <Ionicons name="finger-print" size={18} color={colors.accentSecondary} />
+            )}
+            <Ionicons name="chevron-forward" size={16} color={colors.icon} />
+          </View>
+        </TouchableOpacity>
+      )}
 
       {/* Main modal */}
       <Modal visible={isVisible} animationType="slide" onRequestClose={() => setIsVisible(false)}>
@@ -320,25 +312,25 @@ export default function PasswordManager() {
 
           {/* Header */}
           <View style={styles.header}>
-            <TouchableOpacity onPress={() => setIsVisible(false)} style={styles.closeBtn}>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close Password Manager" onPress={() => setIsVisible(false)} style={styles.closeBtn}>
               <Ionicons name="chevron-down" size={22} color={colors.icon} />
             </TouchableOpacity>
-            <View style={styles.headerCenter}>
-              <Ionicons name="shield-checkmark" size={18} color={colors.accent} />
-              <Text style={styles.headerTitle}>Password Manager</Text>
-            </View>
             <View style={styles.headerActions}>
-              <TouchableOpacity style={styles.iconBtn} onPress={() => setShowSettings(true)}>
+              <TouchableOpacity style={styles.iconBtn} accessibilityRole="button" accessibilityLabel="Password Manager settings" onPress={() => setShowSettings(true)}>
                 <Ionicons name="settings-outline" size={20} color={colors.icon} />
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.iconBtn, styles.addIconBtn]}
+                accessibilityRole="button"
+                accessibilityLabel="Add password"
                 onPress={() => setShowAdd(true)}
               >
-                <Ionicons name="add" size={20} color="#fff" />
+                <Ionicons name="add" size={20} color={NOTEBOOK_INK} />
               </TouchableOpacity>
             </View>
           </View>
+
+          <Text accessibilityRole="header" style={styles.screenTitle}>Password Manager</Text>
 
           {/* Search */}
           <View style={styles.searchRow}>
@@ -347,11 +339,12 @@ export default function PasswordManager() {
               style={styles.searchInput}
               value={searchQuery}
               onChangeText={setSearchQuery}
-              placeholder="Search by title or category…"
+              placeholder="Search passwords"
+              accessibilityLabel="Search passwords"
               placeholderTextColor={colors.icon}
             />
             {searchQuery !== '' && (
-              <TouchableOpacity onPress={() => setSearchQuery('')}>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Clear password search" hitSlop={8} onPress={() => setSearchQuery('')}>
                 <Ionicons name="close-circle" size={18} color={colors.icon} />
               </TouchableOpacity>
             )}
@@ -361,12 +354,12 @@ export default function PasswordManager() {
           {passwords.length === 0 ? (
             <View style={styles.emptyState}>
               <View style={styles.emptyIcon}>
-                <Ionicons name="lock-closed" size={40} color={colors.accent} />
+                <Ionicons name="lock-closed-outline" size={32} color={NOTEBOOK_INK} />
               </View>
               <Text style={styles.emptyTitle}>No passwords yet</Text>
               <Text style={styles.emptySubtitle}>Tap + to add your first entry</Text>
               <TouchableOpacity style={styles.emptyBtn} onPress={() => setShowAdd(true)}>
-                <Ionicons name="add" size={16} color="#fff" />
+                <Ionicons name="add" size={16} color={NOTEBOOK_INK} />
                 <Text style={styles.emptyBtnText}>Add Password</Text>
               </TouchableOpacity>
             </View>
@@ -452,7 +445,7 @@ function SheetModal({
             onPress={onSave}
             disabled={!titleVal.trim() || !pwVal.trim()}
           >
-            <Ionicons name="checkmark" size={16} color="#fff" />
+            <Ionicons name="checkmark" size={16} color={NOTEBOOK_INK} />
             <Text style={styles.sheetSaveBtnText}>Save</Text>
           </TouchableOpacity>
         </View>
@@ -513,7 +506,8 @@ function SheetModal({
 
 // ─── Styles ──────────────────────────────────────────────────────────
 
-function makeStyles(colors: ThemeColors, topInset: number = 0) {
+function makeStyles(colors: ThemeColors, fontsLoaded: boolean, topInset: number = 0) {
+  const { bold, regular } = notebookTypography(fontsLoaded);
   return StyleSheet.create({
 
     // ─── Trigger button ─────────────────────────────────────────────
@@ -536,10 +530,10 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
       alignItems: 'center',
     },
     managerBtnText: {
+      ...bold,
       flex: 1,
       color: colors.text,
       fontSize: 15,
-      fontWeight: '600',
     },
     managerBtnRight: {
       flexDirection: 'row',
@@ -558,23 +552,19 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      paddingHorizontal: 18,
+      paddingHorizontal: 22,
       paddingTop: Math.max(topInset, 16) + 8,
-      paddingBottom: 14,
-      borderBottomWidth: 1,
-      borderBottomColor: colors.border,
+      marginBottom: 18,
     },
-    headerCenter: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-    },
-    headerTitle: {
+    screenTitle: {
+      ...bold,
       color: colors.text,
-      fontSize: 17,
-      fontWeight: '700',
-      letterSpacing: -0.3,
+      fontSize: 36,
+      letterSpacing: -1.4,
+      marginHorizontal: 22,
     },
+    headerCenter: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    headerTitle: { ...bold, color: colors.text, fontSize: 17, letterSpacing: -0.3 },
     headerActions: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -583,9 +573,9 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
 
     // ─── Icon buttons ────────────────────────────────────────────────
     closeBtn: {
-      width: 36,
-      height: 36,
-      borderRadius: 18,
+      width: 44,
+      height: 44,
+      borderRadius: 15,
       backgroundColor: colors.surfaceSolid,
       borderWidth: 1,
       borderColor: colors.border,
@@ -603,7 +593,7 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
       alignItems: 'center',
     },
     addIconBtn: {
-      backgroundColor: colors.accent,
+      backgroundColor: NOTEBOOK_ACTION,
       borderColor: colors.accent,
     },
     deleteIconBtn: {
@@ -615,7 +605,8 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
     searchRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      margin: 16,
+      marginHorizontal: 22,
+      marginVertical: 14,
       backgroundColor: colors.surfaceSolid,
       borderRadius: 14,
       borderWidth: 1,
@@ -624,10 +615,10 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
       paddingVertical: 10,
     },
     searchInput: {
+      ...regular,
       flex: 1,
       color: colors.text,
       fontSize: 14,
-      fontWeight: '500',
     },
 
     // ─── List ────────────────────────────────────────────────────────
@@ -641,14 +632,14 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
     pwCard: {
       flexDirection: 'row',
       backgroundColor: colors.surfaceSolid,
-      borderRadius: 18,
+      borderRadius: 22,
       borderWidth: 1,
       overflow: 'hidden',
     },
     pwAccentBar: {
       width: 4,
-      borderTopLeftRadius: 18,
-      borderBottomLeftRadius: 18,
+      borderTopLeftRadius: 22,
+      borderBottomLeftRadius: 22,
     },
     pwMain: {
       flex: 1,
@@ -667,9 +658,9 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
       gap: 5,
     },
     pwTitle: {
+      ...bold,
       color: colors.text,
       fontSize: 15,
-      fontWeight: '700',
       letterSpacing: -0.2,
     },
     catPill: {
@@ -680,15 +671,15 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
       borderWidth: 1,
     },
     catText: {
+      ...bold,
       fontSize: 11,
-      fontWeight: '700',
       letterSpacing: 0.3,
       textTransform: 'uppercase',
     },
     pwDate: {
+      ...regular,
       color: colors.icon,
       fontSize: 11,
-      fontWeight: '500',
     },
     pwBody: {
       flexDirection: 'row',
@@ -699,10 +690,10 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
       borderTopColor: colors.border,
     },
     pwValue: {
+      ...regular,
       flex: 1,
       color: colors.icon,
       fontSize: 13,
-      fontWeight: '500',
       letterSpacing: 0.5,
     },
     pwActions: {
@@ -722,7 +713,7 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
       width: 80,
       height: 80,
       borderRadius: 40,
-      backgroundColor: 'rgba(129,140,248,0.12)',
+      backgroundColor: NOTEBOOK_COLORS[0],
       borderWidth: 1,
       borderColor: colors.border,
       justifyContent: 'center',
@@ -730,29 +721,29 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
       marginBottom: 4,
     },
     emptyTitle: {
+      ...bold,
       color: colors.text,
       fontSize: 18,
-      fontWeight: '700',
     },
     emptySubtitle: {
+      ...regular,
       color: colors.icon,
       fontSize: 14,
-      fontWeight: '500',
     },
     emptyBtn: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
-      backgroundColor: colors.accent,
+      backgroundColor: NOTEBOOK_ACTION,
       borderRadius: 14,
       paddingHorizontal: 22,
       paddingVertical: 12,
       marginTop: 8,
     },
     emptyBtnText: {
-      color: '#fff',
+      ...bold,
+      color: NOTEBOOK_INK,
       fontSize: 15,
-      fontWeight: '700',
     },
 
     // ─── Full-screen sheet save button ───────────────────────────────
@@ -760,22 +751,22 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 5,
-      backgroundColor: colors.accent,
+      backgroundColor: NOTEBOOK_ACTION,
       borderRadius: 20,
       paddingVertical: 8,
       paddingHorizontal: 16,
     },
     sheetSaveBtnText: {
-      color: '#fff',
+      ...bold,
+      color: NOTEBOOK_INK,
       fontSize: 14,
-      fontWeight: '700',
     },
 
     // ─── Form fields ─────────────────────────────────────────────────
     fieldLabel: {
+      ...bold,
       color: colors.icon,
       fontSize: 12,
-      fontWeight: '700',
       letterSpacing: 0.5,
       textTransform: 'uppercase',
       marginBottom: 6,
@@ -791,26 +782,26 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
       paddingHorizontal: 14,
     },
     textInput: {
+      ...regular,
       flex: 1,
       paddingVertical: 13,
       fontSize: 15,
       color: colors.text,
-      fontWeight: '500',
     },
     saveBtn: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
       gap: 8,
-      backgroundColor: colors.accent,
+      backgroundColor: NOTEBOOK_ACTION,
       borderRadius: 16,
       paddingVertical: 15,
       marginTop: 24,
     },
     saveBtnText: {
-      color: '#fff',
+      ...bold,
+      color: NOTEBOOK_INK,
       fontSize: 16,
-      fontWeight: '700',
     },
 
     // ─── Settings modal ──────────────────────────────────────────────
@@ -837,9 +828,9 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
       marginBottom: 18,
     },
     settingsTitle: {
+      ...bold,
       color: colors.text,
       fontSize: 20,
-      fontWeight: '800',
       letterSpacing: -0.5,
     },
     settingRow: {
@@ -859,15 +850,15 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
       flex: 1,
     },
     settingTitle: {
+      ...bold,
       color: colors.text,
       fontSize: 15,
-      fontWeight: '600',
       marginBottom: 3,
     },
     settingDesc: {
+      ...regular,
       color: colors.icon,
       fontSize: 12,
-      fontWeight: '500',
       lineHeight: 17,
     },
     toggle: {

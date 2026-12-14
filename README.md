@@ -85,4 +85,4 @@ X (Tweeter): [@kaushalsahu_07](https://x.com/kaushalsahu_07?t=7nk-jApWrJkgW6Ywkl
 
 <br> Created with ❤️ by Kaushal Sahu
 
-Upgrade the sync server before updating clients. On each device, unlock the vault, sign in with the same saved cloud recovery key, then restore from cloud before uploading an existing backup. Generate a recovery key once when upgrading a legacy account. New cloud snapshots require the updated app.
+Sign in with your email and password in **Cloud Sync** to automatically sync and restore your encrypted notes and saved passwords across devices. Cloud backups are encrypted using a key derived from your account password — no separate recovery key is needed.

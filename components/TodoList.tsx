@@ -3,19 +3,21 @@ import { View, Text, TextInput, TouchableOpacity, FlatList, StyleSheet } from 'r
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { TodoItem } from '../utils/storage';
 import { Colors } from '../constants/Colors';
-import { useTheme } from '../context/ThemeContext';
+import { notebookTypography, NOTEBOOK_ACTION, NOTEBOOK_INK } from '../context/NotebookTheme';
 
 interface TodoListProps {
   tasks: TodoItem[];
+  colors: ThemeColors;
+  fontsLoaded: boolean;
   onTasksChange: (tasks: TodoItem[]) => void;
 }
 
-export default function TodoList({ tasks, onTasksChange }: TodoListProps) {
+export default function TodoList({ tasks, onTasksChange, colors, fontsLoaded }: TodoListProps) {
   const [newTaskText, setNewTaskText] = useState('');
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
-  const { colors } = useTheme();
-  const styles = useMemo(() => makeStyles(colors), [colors]);
+  const styles = useMemo(() => makeStyles(colors, fontsLoaded), [colors, fontsLoaded]);
+  const completed = useMemo(() => tasks.filter(task => task.completed).length, [tasks]);
 
   const addTask = () => {
     if (!newTaskText.trim()) return;
@@ -54,14 +56,19 @@ export default function TodoList({ tasks, onTasksChange }: TodoListProps) {
     <View style={styles.taskItem}>
       <TouchableOpacity
         style={[styles.checkbox, item.completed && styles.checkboxChecked]}
+        accessibilityRole="checkbox"
+        accessibilityLabel={item.text}
+        accessibilityState={{ checked: item.completed }}
+        hitSlop={8}
         onPress={() => toggleTask(item.id)}
       >
-        {item.completed && <Ionicons name="checkmark" size={14} color="#fff" />}
+        {item.completed && <Ionicons name="checkmark" size={14} color={NOTEBOOK_INK} />}
       </TouchableOpacity>
 
       {editingTaskId === item.id ? (
         <TextInput
           style={[styles.taskText, styles.editInput]}
+          accessibilityLabel="Edit task"
           value={editingText}
           onChangeText={setEditingText}
           onBlur={saveEdit}
@@ -70,7 +77,7 @@ export default function TodoList({ tasks, onTasksChange }: TodoListProps) {
           returnKeyType="done"
         />
       ) : (
-        <TouchableOpacity onPress={() => startEditing(item.id, item.text)} style={styles.taskTextWrap}>
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel={'Edit ' + item.text} onPress={() => startEditing(item.id, item.text)} style={styles.taskTextWrap}>
           <Text style={[styles.taskText, item.completed && styles.taskCompleted]}>
             {item.text}
           </Text>
@@ -78,34 +85,49 @@ export default function TodoList({ tasks, onTasksChange }: TodoListProps) {
       )}
 
       <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel={'Delete ' + item.text}
         onPress={() => deleteTask(item.id)}
         style={styles.deleteBtn}
         hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
       >
-        <Ionicons name="close-circle" size={18} color={colors.danger} />
+        <Ionicons name="close" size={19} color={colors.icon} />
       </TouchableOpacity>
     </View>
   );
 
   return (
     <View style={styles.container}>
-      {/* Add task input */}
+      <View style={styles.summary}>
+        <View style={styles.summaryRow}>
+          <Text accessibilityRole="header" style={styles.summaryTitle}>Tasks</Text>
+          <Text style={styles.summaryCount}>{completed} of {tasks.length} done</Text>
+        </View>
+        {tasks.length > 0 && (
+          <View style={styles.progress}>
+            <View style={[styles.progressFill, { width: `${completed / tasks.length * 100}%` }]} />
+          </View>
+        )}
+      </View>
       <View style={styles.inputRow}>
         <TextInput
           style={styles.input}
           value={newTaskText}
           onChangeText={setNewTaskText}
-          placeholder="Add a new task..."
+          placeholder="Add a task"
+          accessibilityLabel="New task"
           placeholderTextColor={colors.icon}
           onSubmitEditing={addTask}
           returnKeyType="done"
         />
         <TouchableOpacity
           style={[styles.addBtn, !newTaskText.trim() && { opacity: 0.4 }]}
+          accessibilityRole="button"
+          accessibilityLabel="Add task"
           onPress={addTask}
           disabled={!newTaskText.trim()}
         >
-          <Ionicons name="add" size={20} color="#fff" />
+          <Text style={styles.addText}>Add</Text>
         </TouchableOpacity>
       </View>
 
@@ -114,13 +136,13 @@ export default function TodoList({ tasks, onTasksChange }: TodoListProps) {
         renderItem={renderItem}
         keyExtractor={item => item.id}
         style={styles.list}
-        contentContainerStyle={[styles.listContent, { paddingBottom: 150 }]}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
         automaticallyAdjustKeyboardInsets={true}
         ListEmptyComponent={
           <View style={styles.emptyWrap}>
-            <Ionicons name="list-outline" size={32} color={colors.icon} />
-            <Text style={styles.emptyText}>No tasks yet — add one above</Text>
+            <Text style={styles.emptyText}>Add your first task above.</Text>
           </View>
         }
       />
@@ -130,46 +152,63 @@ export default function TodoList({ tasks, onTasksChange }: TodoListProps) {
 
 type ThemeColors = typeof Colors.dark;
 
-function makeStyles(colors: ThemeColors) {
+function makeStyles(colors: ThemeColors, fontsLoaded: boolean) {
+  const { bold, regular } = notebookTypography(fontsLoaded);
   return StyleSheet.create({
     container: {
       flex: 1,
       backgroundColor: colors.background,
     },
 
+    summary: {
+      marginHorizontal: 20,
+      marginBottom: 12,
+      padding: 14,
+      borderRadius: 18,
+      backgroundColor: NOTEBOOK_ACTION,
+      gap: 10,
+    },
+    summaryRow: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 },
+    summaryTitle: { ...bold, fontSize: 16, color: NOTEBOOK_INK },
+    summaryCount: { ...regular, fontSize: 14, color: NOTEBOOK_INK },
+    progress: { height: 5, borderRadius: 4, backgroundColor: '#24202326', overflow: 'hidden' },
+    progressFill: { height: '100%', borderRadius: 4, backgroundColor: NOTEBOOK_INK },
+
     // ─── Input row ───────────────────────────────────────────────
     inputRow: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 10,
-      marginHorizontal: 16,
+      marginHorizontal: 20,
       marginBottom: 12,
       backgroundColor: colors.surfaceSolid,
       borderRadius: 16,
       borderWidth: 1,
       borderColor: colors.border,
       paddingHorizontal: 14,
-      paddingVertical: 10,
+      paddingVertical: 6,
     },
     input: {
       flex: 1,
       fontSize: 15,
       color: colors.text,
-      fontWeight: '500',
+      ...regular,
     },
     addBtn: {
-      width: 32,
-      height: 32,
-      borderRadius: 16,
-      backgroundColor: colors.accent,
+      minHeight: 42,
+      paddingHorizontal: 14,
+      borderRadius: 13,
+      backgroundColor: NOTEBOOK_ACTION,
       justifyContent: 'center',
       alignItems: 'center',
     },
 
+    addText: { ...bold, color: NOTEBOOK_INK, fontSize: 14 },
+
     // ─── List ────────────────────────────────────────────────────
     list: { flex: 1 },
     listContent: {
-      paddingHorizontal: 16,
+      paddingHorizontal: 20,
       paddingBottom: 20,
     },
 
@@ -179,7 +218,8 @@ function makeStyles(colors: ThemeColors) {
       alignItems: 'center',
       backgroundColor: colors.surfaceSolid,
       marginBottom: 10,
-      paddingVertical: 14,
+      minHeight: 58,
+      paddingVertical: 8,
       paddingHorizontal: 14,
       borderRadius: 14,
       borderWidth: 1,
@@ -189,7 +229,7 @@ function makeStyles(colors: ThemeColors) {
     checkbox: {
       width: 22,
       height: 22,
-      borderRadius: 7,
+      borderRadius: 11,
       borderWidth: 1.5,
       borderColor: colors.accent,
       justifyContent: 'center',
@@ -197,20 +237,19 @@ function makeStyles(colors: ThemeColors) {
       flexShrink: 0,
     },
     checkboxChecked: {
-      backgroundColor: colors.accent,
-      borderColor: colors.accent,
+      backgroundColor: NOTEBOOK_ACTION,
+      borderColor: colors.border,
     },
     taskTextWrap: { flex: 1 },
     taskText: {
       flex: 1,
       fontSize: 15,
       color: colors.text,
-      fontWeight: '500',
+      ...regular,
     },
     taskCompleted: {
       textDecorationLine: 'line-through',
       color: colors.icon,
-      fontWeight: '400',
     },
     editInput: {
       backgroundColor: colors.background,
@@ -221,7 +260,7 @@ function makeStyles(colors: ThemeColors) {
       borderColor: colors.border,
       color: colors.text,
     },
-    deleteBtn: { padding: 2 },
+    deleteBtn: { minWidth: 34, minHeight: 36, alignItems: 'center', justifyContent: 'center' },
 
     // ─── Empty ───────────────────────────────────────────────────
     emptyWrap: {
@@ -232,7 +271,7 @@ function makeStyles(colors: ThemeColors) {
     emptyText: {
       color: colors.icon,
       fontSize: 14,
-      fontWeight: '500',
+      ...regular,
     },
   });
 }

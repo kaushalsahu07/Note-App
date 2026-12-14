@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { TextInput, StyleSheet } from 'react-native';
+import { TextInput, StyleSheet, Pressable } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Colors } from '../constants/Colors';
 import { useTheme } from '../context/ThemeContext';
@@ -11,11 +11,14 @@ interface SearchBarProps {
   value: string;
   onChangeText: (text: string) => void;
   placeholder?: string;
+  palette?: ThemeColors;
+  fontFamily?: string;
 }
 
-export default function SearchBar({ value, onChangeText, placeholder = 'Search notes...' }: SearchBarProps) {
+export default function SearchBar({ value, onChangeText, placeholder = 'Search notes or lists', palette, fontFamily }: SearchBarProps) {
   const [isFocused, setIsFocused] = useState(false);
-  const { colors } = useTheme();
+  const { colors: theme } = useTheme();
+  const colors = palette ?? theme;
   const styles = useMemo(() => makeStyles(colors), [colors]);
 
   // Capture theme colors as plain strings for use in animated worklet closures
@@ -60,7 +63,8 @@ export default function SearchBar({ value, onChangeText, placeholder = 'Search n
       </Animated.View>
 
       <TextInput
-        style={styles.input}
+        style={[styles.input, fontFamily && { fontFamily, fontWeight: 'normal' }]}
+        accessibilityLabel={placeholder}
         value={value}
         onChangeText={onChangeText}
         placeholder={placeholder}
@@ -72,13 +76,9 @@ export default function SearchBar({ value, onChangeText, placeholder = 'Search n
       />
 
       {value.length > 0 && (
-        <Ionicons
-          name="close-circle"
-          size={18}
-          color={colors.icon}
-          onPress={() => onChangeText('')}
-          style={styles.clearIcon}
-        />
+        <Pressable accessibilityRole="button" accessibilityLabel="Clear search" hitSlop={8} onPress={() => onChangeText('')} style={styles.clearIcon}>
+          <Ionicons name="close-circle" size={19} color={colors.icon} />
+        </Pressable>
       )}
     </Animated.View>
   );
@@ -92,12 +92,10 @@ function makeStyles(colors: ThemeColors) {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: colors.surfaceSolid,
-    marginHorizontal: 16,
-    marginVertical: 10,
     paddingHorizontal: 16,
     paddingVertical: 13,
-    borderRadius: 18,
-    borderWidth: 1.5,
+    borderRadius: 14,
+    borderWidth: 1,
   },
   icon: {
     marginRight: 10,

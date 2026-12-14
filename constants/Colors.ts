@@ -76,3 +76,37 @@ export const NOTE_ACCENT_COLORS = [
   '#38BDF8',
   '#A78BFA',
 ];
+
+export const NOTEBOOK_COLORS = ['#DCD7FF', '#F2F4AE', '#FFC2AF', '#FFE1AF', '#BDE7EC', '#EACAF0'];
+
+// Map colors saved by earlier builds to the same swatches shown in the editors.
+const EARLY_NOTE_COLORS = [
+  'rgba(129, 140, 248, 0.22)',
+  'rgba(52, 211, 153, 0.22)',
+  'rgba(244, 114, 182, 0.22)',
+  'rgba(251, 191, 36, 0.22)',
+  'rgba(56, 189, 248, 0.22)',
+  'rgba(167, 139, 250, 0.22)',
+];
+
+const noteColorIndices = new Map<string, number>();
+for (const palette of [NOTEBOOK_COLORS, NOTE_COLORS, EARLY_NOTE_COLORS, NOTE_ACCENT_COLORS]) {
+  palette.forEach((color, index) => noteColorIndices.set(normalizeColor(color), index));
+}
+
+function normalizeColor(color: string) {
+  return color.replace(/\s/g, '').toLowerCase();
+}
+
+export function getNoteColorIndex(color: string | undefined, id: string) {
+  const knownIndex = color ? noteColorIndices.get(normalizeColor(color)) : undefined;
+  if (knownIndex !== undefined) return knownIndex;
+
+  // Older imports can lack a palette color. Use the record ID so its fallback
+  // stays stable across sorting, filtering, and archiving.
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) {
+    hash = (Math.imul(hash, 31) + id.charCodeAt(i)) >>> 0;
+  }
+  return hash % NOTEBOOK_COLORS.length;
+}

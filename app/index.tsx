@@ -1,30 +1,43 @@
 import { CustomAlert as Alert } from '../components/CustomAlert';
-import React, { useMemo } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, RefreshControl, Modal, TextInput, BackHandler, KeyboardAvoidingView, Platform } from 'react-native';
-import { useRouter } from 'expo-router';
+import React, { useMemo, useRef } from 'react';
+import { View, Text, TouchableOpacity, StyleSheet, Modal, TextInput, BackHandler, KeyboardAvoidingView, ScrollView, Keyboard } from 'react-native';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { useState, useEffect, useCallback } from 'react';
-import NoteCard from '../components/NoteCard';
-import SearchBar from '../components/SearchBar';
-import { loadNotes, togglePinNotes, Note, deleteNotes, updateNote, setNotesChangeListener, archiveNotes } from '../utils/storage';
+import NotebookGrid from '../components/NotebookGrid';
+import { LabelDialog } from '../components/NoteLabels';
+import {
+  loadNotes, togglePinNotes, Note, deleteNotes, updateNote, setNotesChangeListener,
+  archiveNotes, loadNoteLabelCatalog, noteLabelKey, isE2EEEnabled, getSessionPassphrase,
+} from '../utils/storage';
 import Settings from '../components/Settings';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Animated, {
-  FadeInDown, FadeInUp, FadeOutDown, LinearTransition, ZoomIn,
+  FadeInDown, FadeInUp, FadeOutDown, ZoomIn,
   useSharedValue, useAnimatedStyle, withSpring,
 } from 'react-native-reanimated';
-import { useTheme } from '../context/ThemeContext';
+import { useNotebookTheme, notebookTypography } from '../context/NotebookTheme';
 import { Colors } from '../constants/Colors';
 import { StatusBar } from 'expo-status-bar';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+const FILTERS = ['All', 'Pinned', 'Lists'] as const;
+type NoteFilter = (typeof FILTERS)[number] | `label:${string}`;
 
 const USERNAME_KEY = 'user_name';
 
 export default function NotesScreen() {
   const router = useRouter();
-  const { colors, isDark } = useTheme();
-  const styles = useMemo(() => makeStyles(colors), [colors]);
+  const { colors, isDark, fontsLoaded } = useNotebookTheme();
+  const { top, bottom } = useSafeAreaInsets();
+  const styles = useMemo(() => makeStyles(colors, top, bottom, fontsLoaded), [colors, top, bottom, fontsLoaded]);
   const [notes, setNotes] = useState<Note[]>([]);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [filter, setFilter] = useState<NoteFilter>('All');
+  const [labelCatalog, setLabelCatalog] = useState<string[]>([]);
+  const [showLabelDialog, setShowLabelDialog] = useState(false);
+  const filterScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const revealNewLabel = useRef<string | null>(null);
+  const catalogRevision = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
   const [username, setUsername] = useState('');
   const [showUsernameModal, setShowUsernameModal] = useState(false);
@@ -43,6 +56,19 @@ export default function NotesScreen() {
     loadStoredNotes();
     setNotesChangeListener(setNotes);
   }, []);
+
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    const revision = catalogRevision.current;
+    const loadLabels = async () => {
+      if (await isE2EEEnabled() && !getSessionPassphrase()) return;
+      if (!active) return;
+      const labels = await loadNoteLabelCatalog();
+      if (active && revision === catalogRevision.current) setLabelCatalog(labels);
+    };
+    void loadLabels().catch(error => console.error('Failed to load labels:', error));
+    return () => { active = false; };
+  }, [notes]));
 
   // Exit selection mode on hardware back
   useEffect(() => {
@@ -150,130 +176,181 @@ export default function NotesScreen() {
     loadStoredNotes();
   };
 
-  const { orderedNotes, listCount } = useMemo(() => {
+  const { orderedNotes, listCount, pinnedCount, labelCounts, labels } = useMemo(() => {
     const pinned: Note[] = [];
     const unpinned: Note[] = [];
+    const labels = new Map(labelCatalog.map(label => [noteLabelKey(label), label]));
+    const labelCounts = new Map<string, number>();
     let listCount = 0;
     for (const note of notes) {
       (note.pinned ? pinned : unpinned).push(note);
       if (note.tasks) listCount++;
+      if (note.isPasswordProtected) continue;
+      const noteKeys = new Set<string>();
+      for (const label of note.labels ?? []) {
+        const key = noteLabelKey(label);
+        if (!labels.has(key)) labels.set(key, label);
+        noteKeys.add(key);
+      }
+      for (const key of noteKeys) labelCounts.set(key, (labelCounts.get(key) ?? 0) + 1);
     }
-    return { orderedNotes: pinned.concat(unpinned), listCount };
-  }, [notes]);
-  const noteCount = notes.length - listCount;
-  const filteredNotes = useMemo(() => {
-    const query = searchQuery.toLowerCase();
-    if (!query) return orderedNotes;
-    return orderedNotes.filter(note =>
-      note.title.toLowerCase().includes(query) || note.content.toLowerCase().includes(query)
+    return { orderedNotes: pinned.concat(unpinned), listCount, pinnedCount: pinned.length, labelCounts, labels };
+  }, [notes, labelCatalog]);
+
+  const selectedLabelKey = filter.startsWith('label:') ? filter.slice('label:'.length) : null;
+  const filteredNotes = useMemo(() => orderedNotes.filter(note => {
+    if (filter === 'Pinned') return note.pinned;
+    if (filter === 'Lists') return !!note.tasks;
+    if (selectedLabelKey === null) return true;
+    return !note.isPasswordProtected && note.labels?.some(label => noteLabelKey(label) === selectedLabelKey);
+  }), [orderedNotes, filter, selectedLabelKey]);
+
+  const handleLabelCreated = (label: string) => {
+    const key = noteLabelKey(label);
+    catalogRevision.current++;
+    revealNewLabel.current = labels.has(key) ? null : key;
+    setLabelCatalog(current => current.some(item => noteLabelKey(item) === key) ? current : [...current, label]);
+    setFilter(`label:${key}`);
+    setShowLabelDialog(false);
+  };
+
+  const handleCatalogChange = (catalog: string[], deletedLabel?: string) => {
+    catalogRevision.current++;
+    setLabelCatalog(catalog);
+    if (deletedLabel !== undefined && selectedLabelKey === noteLabelKey(deletedLabel)) {
+      setFilter('All');
+      filterScrollRef.current?.scrollTo({ x: 0, animated: true });
+    }
+  };
+
+  const renderFilter = (value: NoteFilter, label: string, count: number) => {
+    const selected = filter === value;
+    const custom = value.startsWith('label:');
+    return (
+      <TouchableOpacity
+        key={value}
+        accessibilityRole="button"
+        accessibilityLabel={`${label} (${count})`}
+        accessibilityState={{ selected }}
+        disabled={isSelectionMode}
+        onPress={() => setFilter(value)}
+        onLayout={event => {
+          if (custom && revealNewLabel.current === value.slice('label:'.length)) {
+            revealNewLabel.current = null;
+            filterScrollRef.current?.scrollTo({ x: event.nativeEvent.layout.x, animated: true });
+          }
+        }}
+        style={[styles.filter, custom && styles.labelFilter, selected && styles.activeFilter]}
+      >
+        <Text numberOfLines={1} style={[styles.filterText, selected && styles.activeFilterText]}>{label} ({count})</Text>
+      </TouchableOpacity>
     );
-  }, [orderedNotes, searchQuery]);
+  };
 
-  const handleFabPressIn = () => { fabScale.value = withSpring(0.88); };
-  const handleFabPressOut = () => { fabScale.value = withSpring(1); };
-
-  const getGreeting = () => {
-    const hour = new Date().getHours();
-    if (hour < 12) return 'Good morning';
-    if (hour < 17) return 'Good afternoon';
-    return 'Good evening';
+  const closeSettings = () => {
+    setShowSettings(false);
+    loadStoredNotes();
   };
 
   return (
     <View style={styles.container}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
 
-      {/* Header */}
-      <Animated.View entering={FadeInDown.duration(700)} style={styles.header}>
-        <View style={styles.greetingRow}>
-          <View>
-            <Text style={styles.greetingLabel}>{getGreeting()}</Text>
-            <TouchableOpacity onPress={() => { setTempUsername(username); setShowUsernameModal(true); }} activeOpacity={0.7}>
-              <Text style={styles.greetingName}>{username || 'Friend'}</Text>
+      <View style={styles.workspace}>
+        <View style={styles.header}>
+          <View style={styles.toolbar}>
+            <TouchableOpacity
+              style={styles.profile}
+              accessibilityRole="button"
+              accessibilityLabel="Change your name"
+              onPress={() => { setTempUsername(username); setShowUsernameModal(true); }}
+            >
+              <View style={styles.avatar}>
+                <Text style={styles.initial}>{Array.from(username || 'Friend')[0].toUpperCase()}</Text>
+              </View>
+              <Text numberOfLines={1} style={styles.profileName}>{username ? 'Hi, ' + username : 'Hi there'}</Text>
             </TouchableOpacity>
+            <View style={styles.headerBtns}>
+              <TouchableOpacity style={styles.iconBtn} accessibilityRole="button" accessibilityLabel="Archive" onPress={() => router.push('/archive')}>
+                <Ionicons name="archive-outline" size={21} color={colors.text} />
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.iconBtn} accessibilityRole="button" accessibilityLabel="Settings" onPress={() => setShowSettings(true)}>
+                <Ionicons name="settings-outline" size={21} color={colors.text} />
+              </TouchableOpacity>
+            </View>
           </View>
-          <View style={styles.headerBtns}>
-            <TouchableOpacity style={styles.archiveHeaderBtn} onPress={() => router.push('/archive')} activeOpacity={0.85}>
-              <Ionicons name="archive-outline" size={20} color={colors.icon} />
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.settingsBtn} onPress={() => setShowSettings(true)} activeOpacity={0.85}>
-              <Ionicons name="settings-outline" size={22} color={colors.icon} />
+
+          <Text accessibilityRole="header" style={styles.heading}>My Notes</Text>
+          <View style={styles.filterRow}>
+            <ScrollView
+              ref={filterScrollRef}
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.filters}
+            >
+              {renderFilter('All', 'All', notes.length)}
+              {[...labels].map(([key, label]) => renderFilter(`label:${key}`, label, labelCounts.get(key) ?? 0))}
+              {renderFilter('Pinned', 'Pinned', pinnedCount)}
+              {renderFilter('Lists', 'Lists', listCount)}
+            </ScrollView>
+            <TouchableOpacity
+              style={[styles.filter, styles.addLabelFilter]}
+              disabled={isSelectionMode}
+              accessibilityRole="button"
+              accessibilityLabel="Manage labels"
+              onPress={() => { Keyboard.dismiss(); setShowLabelDialog(true); }}
+            >
+              <Ionicons name="pricetag-outline" size={16} color={colors.text} />
+              <Text style={styles.filterText}>Labels</Text>
             </TouchableOpacity>
           </View>
         </View>
 
-        {/* Stats pill */}
-        <Animated.View entering={FadeInDown.delay(150).duration(600)} style={styles.statsPill}>
-          <Ionicons name="document-text" size={14} color={colors.accent} />
-          <Text style={styles.statsText}>{noteCount} note{noteCount !== 1 ? 's' : ''}</Text>
-          <View style={styles.statsDivider} />
-          <Ionicons name="checkmark-circle" size={14} color={colors.accentSecondary} />
-          <Text style={styles.statsText}>
-            {listCount} list{listCount !== 1 ? 's' : ''}
-          </Text>
-        </Animated.View>
-      </Animated.View>
+        <NotebookGrid
+          notes={filteredNotes}
+          fontsLoaded={fontsLoaded}
+          selectedIds={selectedIds}
+          isSelectionMode={isSelectionMode}
+          onCardPress={handleCardPress}
+          onCardLongPress={handleLongPress}
+          onTaskToggle={handleTaskToggle}
+          refreshing={refreshing}
+          onRefresh={onRefresh}
+          refreshColor={colors.accent}
+          contentStyle={styles.notesList}
+          emptyState={
+            <Animated.View entering={FadeInUp.delay(300).duration(600)} style={styles.emptyState}>
+              <View style={styles.emptyIconWrapper}>
+                <Ionicons name="journal-outline" size={26} color={colors.accent} />
+              </View>
+              <Text style={styles.emptyTitle}>
+                {selectedLabelKey !== null ? 'No items with this label' : filter === 'All' ? 'No notes yet' : filter === 'Pinned' ? 'No pinned notes yet' : 'No lists yet'}
+              </Text>
+              <Text style={styles.emptySubtitle}>
+                {selectedLabelKey !== null ? 'Add this label when creating or editing a note or list.' : filter === 'Pinned' ? 'Touch and hold a note to pin it.' : 'Tap New to create a note or list.'}
+              </Text>
+            </Animated.View>
+          }
+        />
+      </View>
 
-      {/* Notes Grid */}
-      <Animated.FlatList
-        itemLayoutAnimation={LinearTransition}
-        data={filteredNotes}
-        renderItem={({ item, index }) => (
-          <NoteCard
-            note={item}
-            index={index}
-            onPress={handleCardPress}
-            onLongPress={handleLongPress}
-            isSelectionMode={isSelectionMode}
-            isSelected={selectedIds.includes(item.id)}
-            onTaskToggle={handleTaskToggle}
-          />
-        )}
-        keyExtractor={item => item.id}
-        numColumns={2}
-        contentContainerStyle={styles.notesList}
-        ListHeaderComponent={
-          <Animated.View entering={FadeInDown.delay(200).duration(600)}>
-            <SearchBar value={searchQuery} onChangeText={setSearchQuery} />
-          </Animated.View>
-        }
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={onRefresh}
-            tintColor={colors.accent}
-            colors={[colors.accent]}
-          />
-        }
-        ListEmptyComponent={
-          <Animated.View entering={FadeInUp.delay(300).duration(600)} style={styles.emptyState}>
-            <View style={styles.emptyIconWrapper}>
-              <Ionicons name={searchQuery ? 'search-outline' : 'journal-outline'} size={48} color={colors.accent} />
-            </View>
-            <Text style={styles.emptyTitle}>
-              {searchQuery ? 'Nothing found' : 'No notes yet'}
-            </Text>
-            <Text style={styles.emptySubtitle}>
-              {searchQuery ? 'Try a different search term' : 'Tap + to create your first note or list'}
-            </Text>
-          </Animated.View>
-        }
-      />
+      {showLabelDialog && <LabelDialog onCreate={handleLabelCreated} onCatalogChange={handleCatalogChange} onClose={() => setShowLabelDialog(false)} />}
 
-      {/* FAB — hide in selection mode */}
       {!isSelectionMode && (
         <Animated.View entering={ZoomIn.delay(400)} style={styles.fabWrapper}>
           <Animated.View style={fabAnimStyle}>
             <TouchableOpacity
               style={styles.fab}
+              accessibilityRole="button"
+              accessibilityLabel="Create a note or list"
               onPress={() => router.push('/select-type')}
-              onPressIn={handleFabPressIn}
-              onPressOut={handleFabPressOut}
+              onPressIn={() => { fabScale.value = withSpring(0.88); }}
+              onPressOut={() => { fabScale.value = withSpring(1); }}
               activeOpacity={1}
             >
-              <View style={styles.fabInner}>
-                <Ionicons name="add" size={30} color="#fff" />
-              </View>
+              <Ionicons name="add" size={24} color="#272018" />
+              <Text style={styles.fabText}>New</Text>
             </TouchableOpacity>
           </Animated.View>
         </Animated.View>
@@ -284,7 +361,7 @@ export default function NotesScreen() {
         <Animated.View entering={FadeInDown.duration(300)} exiting={FadeOutDown.duration(200)} style={styles.actionBar}>
           {/* Top row: close + count */}
           <View style={styles.actionBarTopRow}>
-            <TouchableOpacity style={styles.actionBarCancel} onPress={clearSelection}>
+            <TouchableOpacity style={styles.actionBarCancel} accessibilityRole="button" accessibilityLabel="Close selection" onPress={clearSelection}>
               <Ionicons name="close" size={20} color={colors.icon} />
             </TouchableOpacity>
             <View style={styles.actionBarCountWrap}>
@@ -344,14 +421,14 @@ export default function NotesScreen() {
       {/* Username Modal */}
       <Modal visible={showUsernameModal} transparent animationType="fade"
         onRequestClose={() => { if (username) setShowUsernameModal(false); }}>
-        <KeyboardAvoidingView style={styles.overlay} behavior={Platform.OS === 'ios' ? 'padding' : 'padding'}>
+        <KeyboardAvoidingView style={styles.overlay} behavior="padding">
           <Animated.View entering={ZoomIn.duration(400)} style={styles.modal}>
             <View style={styles.modalIconRow}>
               <View style={styles.modalIconBg}>
                 <Ionicons name="person" size={28} color={colors.accent} />
               </View>
             </View>
-            <Text style={styles.modalTitle}>{username ? 'Change Name' : 'Welcome! 🎉'}</Text>
+            <Text style={styles.modalTitle}>{username ? 'Change Name' : 'Welcome'}</Text>
             <Text style={styles.modalSub}>{username ? 'Enter your new name' : "What should we call you?"}</Text>
             <TextInput
               style={styles.modalInput}
@@ -382,11 +459,8 @@ export default function NotesScreen() {
 
       {/* Settings Modal */}
       {showSettings && (
-        <Modal visible={showSettings} animationType="slide" presentationStyle="pageSheet">
-          <Settings onClose={() => {
-            setShowSettings(false);
-            loadStoredNotes();
-          }} />
+        <Modal visible={showSettings} animationType="slide" presentationStyle="pageSheet" onRequestClose={closeSettings}>
+          <Settings onClose={closeSettings} />
         </Modal>
       )}
     </View>
@@ -395,125 +469,116 @@ export default function NotesScreen() {
 
 type ThemeColors = typeof Colors.dark;
 
-function makeStyles(colors: ThemeColors) {
+function makeStyles(colors: ThemeColors, top: number, bottom: number, fontsLoaded: boolean) {
+  const { bold, regular } = notebookTypography(fontsLoaded);
   return StyleSheet.create({
     container: {
       flex: 1,
       backgroundColor: colors.background,
     },
+    workspace: {
+      flex: 1,
+      width: '100%',
+      maxWidth: 760,
+      alignSelf: 'center',
+    },
     header: {
+      paddingTop: top + 12,
       paddingHorizontal: 22,
-      paddingTop: 64,
-      paddingBottom: 8,
     },
-    greetingRow: {
+    toolbar: {
       flexDirection: 'row',
+      alignItems: 'center',
       justifyContent: 'space-between',
-      alignItems: 'flex-start',
+      gap: 16,
+      marginBottom: 22,
     },
-    greetingLabel: {
-      fontSize: 15,
-      color: colors.icon,
-      fontWeight: '500',
-      marginBottom: 2,
-      letterSpacing: 0.3,
-    },
-    greetingName: {
-      fontSize: 36,
-      fontWeight: '800',
-      color: colors.text,
-      letterSpacing: -1.2,
-    },
-    headerBtns: {
+    profile: {
+      flexShrink: 1,
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 10,
-      marginTop: 4,
+      gap: 9,
+      minHeight: 44,
     },
-    archiveHeaderBtn: {
-      width: 46,
-      height: 46,
-      borderRadius: 23,
-      backgroundColor: colors.surfaceSolid,
-      borderWidth: 1,
-      borderColor: colors.border,
+    avatar: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      alignItems: 'center',
       justifyContent: 'center',
-      alignItems: 'center',
-    },
-    settingsBtn: {
-      width: 46,
-      height: 46,
-      borderRadius: 23,
-      backgroundColor: colors.surfaceSolid,
-      borderWidth: 1,
-      borderColor: colors.border,
-      justifyContent: 'center',
-      alignItems: 'center',
-    },
-    statsPill: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-      marginTop: 12,
       backgroundColor: colors.glassLight,
-      alignSelf: 'flex-start',
-      paddingHorizontal: 14,
-      paddingVertical: 7,
-      borderRadius: 20,
+    },
+    initial: { color: colors.accent, fontSize: 15, ...bold },
+    profileName: { flexShrink: 1, color: colors.text, fontSize: 14, ...bold },
+    heading: {
+      color: colors.text,
+      fontSize: 42,
+      letterSpacing: -1.9,
+      ...bold,
+      marginBottom: 14,
+    },
+    headerBtns: { flexDirection: 'row', gap: 8 },
+    iconBtn: {
+      width: 44,
+      height: 44,
+      borderRadius: 15,
+      backgroundColor: colors.surfaceSolid,
       borderWidth: 1,
       borderColor: colors.border,
+      justifyContent: 'center',
+      alignItems: 'center',
     },
-    statsText: {
-      fontSize: 13,
-      color: colors.icon,
-      fontWeight: '500',
+    filterRow: {
+      flexDirection: 'row',
+      gap: 7,
+      paddingBottom: 12,
     },
-    statsDivider: {
-      width: 1,
-      height: 12,
-      backgroundColor: colors.border,
-      marginHorizontal: 8,
+    filters: { gap: 7 },
+    labelFilter: { maxWidth: 190 },
+    addLabelFilter: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+    filter: {
+      borderRadius: 22,
+      borderWidth: 1,
+      borderColor: colors.border,
+      minHeight: 40,
+      paddingHorizontal: 12,
+      justifyContent: 'center',
     },
-    notesList: {
-      paddingHorizontal: 10,
-      paddingBottom: 120,
-      paddingTop: 6,
-    },
+    activeFilter: { backgroundColor: colors.text, borderColor: colors.text },
+    filterText: { ...regular, color: colors.icon, fontSize: 13 },
+    activeFilterText: { ...bold, color: colors.background },
+    notesList: { paddingHorizontal: 16, paddingBottom: bottom + 150 },
     fabWrapper: {
       position: 'absolute',
-      bottom: 36,
-      right: 24,
+      bottom: bottom + 16,
+      right: 22,
       zIndex: 99,
     },
     fab: {
-      width: 64,
-      height: 64,
-      borderRadius: 32,
-      shadowColor: colors.accent,
-      shadowOffset: { width: 0, height: 8 },
-      shadowOpacity: 0.55,
-      shadowRadius: 16,
-      elevation: 12,
-    },
-    fabInner: {
-      width: 64,
-      height: 64,
-      borderRadius: 32,
-      backgroundColor: colors.accent,
+      flexDirection: 'row',
+      gap: 6,
+      paddingHorizontal: 17,
+      minHeight: 52,
+      borderRadius: 18,
+      backgroundColor: '#FEF8AB',
       justifyContent: 'center',
       alignItems: 'center',
-      borderWidth: 1.5,
-      borderColor: 'rgba(255,255,255,0.2)',
+      elevation: 4,
+      shadowColor: '#462B0F',
+      shadowOffset: { width: 0, height: 4 },
+      shadowOpacity: 0.20,
+      shadowRadius: 9,
     },
+    fabText: { color: '#272018', fontSize: 15, ...bold },
     emptyState: {
       alignItems: 'center',
-      paddingTop: 80,
+      paddingTop: 34,
       paddingHorizontal: 40,
     },
     emptyIconWrapper: {
-      width: 96,
-      height: 96,
-      borderRadius: 48,
+      width: 54,
+      height: 54,
+      borderRadius: 17,
       backgroundColor: colors.glassLight,
       borderWidth: 1,
       borderColor: colors.border,
@@ -523,12 +588,13 @@ function makeStyles(colors: ThemeColors) {
     },
     emptyTitle: {
       fontSize: 22,
-      fontWeight: '700',
+      ...bold,
       color: colors.text,
       marginBottom: 8,
       letterSpacing: -0.5,
     },
     emptySubtitle: {
+      ...regular,
       fontSize: 15,
       color: colors.icon,
       textAlign: 'center',
@@ -617,7 +683,7 @@ function makeStyles(colors: ThemeColors) {
     },
     confirmBtn: {
       flex: 1,
-      backgroundColor: colors.accent,
+      backgroundColor: '#FEF8AB',
       borderRadius: 16,
       padding: 16,
       alignItems: 'center',
@@ -628,7 +694,7 @@ function makeStyles(colors: ThemeColors) {
       elevation: 6,
     },
     confirmBtnText: {
-      color: '#fff',
+      color: '#272018',
       fontSize: 16,
       fontWeight: '700',
     },
@@ -640,7 +706,7 @@ function makeStyles(colors: ThemeColors) {
       right: 0,
       paddingHorizontal: 16,
       paddingTop: 14,
-      paddingBottom: 32,
+      paddingBottom: bottom + 12,
       backgroundColor: colors.surfaceSolid,
       borderTopWidth: 1,
       borderTopColor: colors.border,
@@ -701,9 +767,6 @@ function makeStyles(colors: ThemeColors) {
       paddingVertical: 10,
       borderRadius: 14,
       borderWidth: 1,
-    },
-    actionBarBtnEmoji: {
-      fontSize: 15,
     },
     actionBarBtnText: {
       fontSize: 14,

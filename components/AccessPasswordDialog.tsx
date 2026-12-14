@@ -3,7 +3,7 @@ import { View, TextInput, Modal, StyleSheet, Text, TouchableOpacity, KeyboardAvo
 import Ionicons from '@expo/vector-icons/Ionicons';
 import Animated, { ZoomIn } from 'react-native-reanimated';
 import { Colors } from '../constants/Colors';
-import { useTheme } from '../context/ThemeContext';
+import { useNotebookTheme, notebookTypography, NOTEBOOK_ACTION, NOTEBOOK_INK, NOTEBOOK_COLORS } from '../context/NotebookTheme';
 
 interface AccessPasswordDialogProps {
   visible: boolean;
@@ -19,8 +19,8 @@ export default function AccessPasswordDialog({
   const [error, setError] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [showHint, setShowHint] = useState(false);
-  const { colors } = useTheme();
-  const styles = useMemo(() => makeStyles(colors), [colors]);
+  const { colors, fontsLoaded } = useNotebookTheme();
+  const styles = useMemo(() => makeStyles(colors, fontsLoaded), [colors, fontsLoaded]);
 
   const handleVerify = () => {
     if (!password.trim()) {
@@ -45,7 +45,7 @@ export default function AccessPasswordDialog({
         <Animated.View entering={ZoomIn.duration(350)} style={styles.dialog}>
           {/* Icon */}
           <View style={styles.iconWrap}>
-            <Ionicons name="lock-closed" size={28} color={colors.accent} />
+            <Ionicons name="lock-closed" size={28} color={NOTEBOOK_INK} />
           </View>
 
           <Text style={styles.title}>Protected Note</Text>
@@ -97,7 +97,7 @@ export default function AccessPasswordDialog({
               onPress={handleVerify}
               disabled={!password.trim()}
             >
-              <Ionicons name="lock-open-outline" size={15} color="#fff" />
+              <Ionicons name="lock-open-outline" size={15} color={NOTEBOOK_INK} />
               <Text style={styles.confirmBtnText}>Open</Text>
             </TouchableOpacity>
           </View>
@@ -109,11 +109,12 @@ export default function AccessPasswordDialog({
 
 type ThemeColors = typeof Colors.dark;
 
-function makeStyles(colors: ThemeColors) {
+function makeStyles(colors: ThemeColors, fontsLoaded: boolean) {
+  const { bold, regular } = notebookTypography(fontsLoaded);
   return StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(8, 12, 20, 0.88)',
+    backgroundColor: 'rgba(16, 16, 18, 0.88)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 28,
@@ -137,7 +138,7 @@ function makeStyles(colors: ThemeColors) {
     width: 64,
     height: 64,
     borderRadius: 32,
-    backgroundColor: colors.glassLight,
+    backgroundColor: NOTEBOOK_COLORS[0],
     borderWidth: 1,
     borderColor: colors.border,
     justifyContent: 'center',
@@ -145,13 +146,14 @@ function makeStyles(colors: ThemeColors) {
     marginBottom: 16,
   },
   title: {
+    ...bold,
     fontSize: 22,
-    fontWeight: '800',
     color: colors.text,
     letterSpacing: -0.5,
     marginBottom: 6,
   },
   subtitle: {
+    ...regular,
     fontSize: 14,
     color: colors.icon,
     marginBottom: 22,
@@ -168,11 +170,11 @@ function makeStyles(colors: ThemeColors) {
     marginBottom: 8,
   },
   input: {
+    ...regular,
     flex: 1,
     paddingVertical: 14,
     fontSize: 16,
     color: colors.text,
-    fontWeight: '500',
   },
   eyeBtn: { padding: 6 },
   errorRow: {
@@ -183,9 +185,9 @@ function makeStyles(colors: ThemeColors) {
     alignSelf: 'flex-start',
   },
   errorText: {
+    ...regular,
     color: colors.danger,
     fontSize: 13,
-    fontWeight: '500',
   },
   hintToggle: {
     flexDirection: 'row',
@@ -195,9 +197,9 @@ function makeStyles(colors: ThemeColors) {
     marginBottom: 8,
   },
   hintToggleText: {
+    ...bold,
     fontSize: 13,
     color: colors.accent,
-    fontWeight: '600',
   },
   hintBox: {
     width: '100%',
@@ -209,17 +211,17 @@ function makeStyles(colors: ThemeColors) {
     marginBottom: 8,
   },
   hintLabel: {
+    ...bold,
     fontSize: 11,
-    fontWeight: '700',
     color: colors.accent,
     textTransform: 'uppercase',
     letterSpacing: 0.5,
     marginBottom: 4,
   },
   hintText: {
+    ...regular,
     fontSize: 14,
     color: colors.text,
-    fontWeight: '500',
   },
   btnRow: {
     flexDirection: 'row',
@@ -236,14 +238,14 @@ function makeStyles(colors: ThemeColors) {
     borderWidth: 1,
     borderColor: colors.border,
   },
-  cancelBtnText: { color: colors.icon, fontSize: 15, fontWeight: '600' },
+  cancelBtnText: { ...bold, color: colors.icon, fontSize: 15, },
   confirmBtn: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    backgroundColor: colors.accent,
+    backgroundColor: NOTEBOOK_ACTION,
     borderRadius: 14,
     paddingVertical: 14,
     shadowColor: colors.accent,
@@ -252,6 +254,6 @@ function makeStyles(colors: ThemeColors) {
     shadowRadius: 8,
     elevation: 6,
   },
-  confirmBtnText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  confirmBtnText: { ...bold, color: NOTEBOOK_INK, fontSize: 15, },
   });
 }

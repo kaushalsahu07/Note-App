@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import {
   View, TextInput, Modal, StyleSheet, Text,
   TouchableOpacity, KeyboardAvoidingView, ActivityIndicator,
@@ -6,7 +6,7 @@ import {
 import Ionicons from '@expo/vector-icons/Ionicons';
 import Animated, { ZoomIn, FadeInDown } from 'react-native-reanimated';
 import { Colors } from '../constants/Colors';
-import { useTheme } from '../context/ThemeContext';
+import { useNotebookTheme, notebookTypography, NOTEBOOK_ACTION, NOTEBOOK_INK, NOTEBOOK_COLORS } from '../context/NotebookTheme';
 
 type DialogMode = 'setup' | 'unlock' | 'change' | 'disable';
 
@@ -19,7 +19,6 @@ interface E2EESetupDialogProps {
 
 const MODE_CONFIG: Record<DialogMode, {
   icon: string;
-  iconColor: string;
   title: string;
   subtitle: string;
   confirmLabel: string;
@@ -28,7 +27,6 @@ const MODE_CONFIG: Record<DialogMode, {
 }> = {
   setup: {
     icon: 'shield-checkmark',
-    iconColor: '#14B8A6',
     title: 'Enable E2EE',
     subtitle: 'Set a master passphrase to encrypt all your notes and passwords at rest',
     confirmLabel: 'Enable Encryption',
@@ -37,7 +35,6 @@ const MODE_CONFIG: Record<DialogMode, {
   },
   unlock: {
     icon: 'lock-open',
-    iconColor: '#5E7AFF',
     title: 'Open Vault',
     subtitle: 'Enter your master passphrase to access your encrypted data',
     confirmLabel: 'Open Vault',
@@ -46,7 +43,6 @@ const MODE_CONFIG: Record<DialogMode, {
   },
   change: {
     icon: 'key',
-    iconColor: '#F59E0B',
     title: 'Change Passphrase',
     subtitle: 'Enter your current passphrase and a new one',
     confirmLabel: 'Change Passphrase',
@@ -55,7 +51,6 @@ const MODE_CONFIG: Record<DialogMode, {
   },
   disable: {
     icon: 'shield-outline',
-    iconColor: '#F43F5E',
     title: 'Disable E2EE',
     subtitle: 'Enter your passphrase to decrypt and disable encryption',
     confirmLabel: 'Disable Encryption',
@@ -74,8 +69,12 @@ export default function E2EESetupDialog({
   const [error, setError] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const { colors } = useTheme();
-  const styles = useMemo(() => makeStyles(colors), [colors]);
+  const submitting = useRef(false);
+  const confirmInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const newInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const newConfirmInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const { colors, fontsLoaded } = useNotebookTheme();
+  const styles = useMemo(() => makeStyles(colors, fontsLoaded), [colors, fontsLoaded]);
 
   const config = MODE_CONFIG[mode];
 
@@ -90,11 +89,13 @@ export default function E2EESetupDialog({
   };
 
   const handleClose = () => {
+    if (submitting.current) return;
     reset();
     onClose();
   };
 
   const handleSubmit = async () => {
+    if (submitting.current) return;
     if (!passphrase.trim()) {
       setError('Passphrase is required');
       return;
@@ -114,10 +115,13 @@ export default function E2EESetupDialog({
       }
     }
 
+    submitting.current = true;
     setIsLoading(true);
     setError('');
 
     try {
+      // Let the loading state render before the JavaScript fallback starts.
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
       const success = await onSubmit(
         passphrase,
         mode === 'change' ? newPassphrase : undefined
@@ -136,6 +140,7 @@ export default function E2EESetupDialog({
     } catch (err: any) {
       setError(err?.message || 'An error occurred');
     } finally {
+      submitting.current = false;
       setIsLoading(false);
     }
   };
@@ -145,11 +150,11 @@ export default function E2EESetupDialog({
       <KeyboardAvoidingView style={styles.overlay} behavior="padding">
         <Animated.View entering={ZoomIn.duration(350)} style={styles.dialog}>
           {/* Icon */}
-          <View style={[styles.iconWrap, { backgroundColor: `${config.iconColor}18` }]}>
-            <Ionicons name={config.icon as any} size={28} color={config.iconColor} />
+          <View style={[styles.iconWrap, { backgroundColor: mode === 'disable' ? NOTEBOOK_COLORS[2] : NOTEBOOK_COLORS[0] }]}>
+            <Ionicons name={config.icon as any} size={28} color={NOTEBOOK_INK} />
           </View>
 
-          <Text style={styles.title}>{config.title}</Text>
+          <Text accessibilityRole="header" style={styles.title}>{config.title}</Text>
           <Text style={styles.subtitle}>{config.subtitle}</Text>
 
           {/* Passphrase input */}
@@ -165,7 +170,14 @@ export default function E2EESetupDialog({
               placeholder="Enter passphrase"
               placeholderTextColor={colors.icon}
               secureTextEntry={!showPw}
+              editable={!isLoading}
               autoFocus
+              returnKeyType={config.showConfirm || config.showNew ? 'next' : 'done'}
+              onSubmitEditing={() => {
+                if (config.showNew) newInputRef.current?.focus();
+                else if (config.showConfirm) confirmInputRef.current?.focus();
+                else void handleSubmit();
+              }}
             />
             <TouchableOpacity onPress={() => setShowPw(!showPw)} style={styles.eyeBtn}>
               <Ionicons name={showPw ? 'eye-off' : 'eye'} size={18} color={colors.icon} />
@@ -179,12 +191,16 @@ export default function E2EESetupDialog({
               <View style={styles.inputRow}>
                 <Ionicons name="checkmark-circle-outline" size={16} color={colors.icon} style={{ marginRight: 8 }} />
                 <TextInput
+                  ref={confirmInputRef}
                   style={styles.input}
                   value={confirm}
                   onChangeText={t => { setConfirm(t); setError(''); }}
                   placeholder="Confirm passphrase"
                   placeholderTextColor={colors.icon}
                   secureTextEntry={!showPw}
+                  editable={!isLoading}
+                  returnKeyType="done"
+                  onSubmitEditing={() => { void handleSubmit(); }}
                 />
               </View>
             </>
@@ -198,12 +214,16 @@ export default function E2EESetupDialog({
               <View style={styles.inputRow}>
                 <Ionicons name="key-outline" size={16} color={colors.icon} style={{ marginRight: 8 }} />
                 <TextInput
+                  ref={newInputRef}
                   style={styles.input}
                   value={newPassphrase}
                   onChangeText={t => { setNewPassphrase(t); setError(''); }}
                   placeholder="Enter new passphrase"
                   placeholderTextColor={colors.icon}
                   secureTextEntry={!showPw}
+                  editable={!isLoading}
+                  returnKeyType="next"
+                  onSubmitEditing={() => newConfirmInputRef.current?.focus()}
                 />
               </View>
 
@@ -211,12 +231,16 @@ export default function E2EESetupDialog({
               <View style={styles.inputRow}>
                 <Ionicons name="checkmark-circle-outline" size={16} color={colors.icon} style={{ marginRight: 8 }} />
                 <TextInput
+                  ref={newConfirmInputRef}
                   style={styles.input}
                   value={newConfirm}
                   onChangeText={t => { setNewConfirm(t); setError(''); }}
                   placeholder="Confirm new passphrase"
                   placeholderTextColor={colors.icon}
                   secureTextEntry={!showPw}
+                  editable={!isLoading}
+                  returnKeyType="done"
+                  onSubmitEditing={() => { void handleSubmit(); }}
                 />
               </View>
             </>
@@ -226,7 +250,7 @@ export default function E2EESetupDialog({
           {!!error && (
             <Animated.View entering={FadeInDown.duration(200)} style={styles.errorRow}>
               <Ionicons name="alert-circle" size={14} color={colors.danger} />
-              <Text style={styles.errorText}>{error}</Text>
+              <Text style={styles.errorText} accessibilityRole="alert" accessibilityLiveRegion="polite">{error}</Text>
             </Animated.View>
           )}
 
@@ -248,17 +272,20 @@ export default function E2EESetupDialog({
             <TouchableOpacity
               style={[
                 styles.confirmBtn,
-                { backgroundColor: config.iconColor },
+                { backgroundColor: mode === 'disable' ? NOTEBOOK_COLORS[2] : NOTEBOOK_ACTION },
                 isLoading && { opacity: 0.6 },
               ]}
               onPress={handleSubmit}
               disabled={isLoading}
             >
               {isLoading ? (
-                <ActivityIndicator size="small" color="#fff" />
+                <>
+                  <ActivityIndicator size="small" color={NOTEBOOK_INK} />
+                  {mode === 'unlock' && <Text style={styles.confirmBtnText}>Checking…</Text>}
+                </>
               ) : (
                 <>
-                  <Ionicons name={config.icon as any} size={15} color="#fff" />
+                  <Ionicons name={config.icon as any} size={15} color={NOTEBOOK_INK} />
                   <Text style={styles.confirmBtnText}>{config.confirmLabel}</Text>
                 </>
               )}
@@ -272,11 +299,12 @@ export default function E2EESetupDialog({
 
 type ThemeColors = typeof Colors.dark;
 
-function makeStyles(colors: ThemeColors) {
+function makeStyles(colors: ThemeColors, fontsLoaded: boolean) {
+  const { bold, regular } = notebookTypography(fontsLoaded);
   return StyleSheet.create({
     overlay: {
       flex: 1,
-      backgroundColor: 'rgba(8, 12, 20, 0.88)',
+      backgroundColor: 'rgba(16, 16, 18, 0.88)',
       justifyContent: 'center',
       alignItems: 'center',
       padding: 24,
@@ -302,13 +330,14 @@ function makeStyles(colors: ThemeColors) {
       marginBottom: 16,
     },
     title: {
+      ...bold,
       fontSize: 22,
-      fontWeight: '800',
       color: colors.text,
       letterSpacing: -0.5,
       marginBottom: 6,
     },
     subtitle: {
+      ...regular,
       fontSize: 13,
       color: colors.icon,
       marginBottom: 20,
@@ -317,9 +346,9 @@ function makeStyles(colors: ThemeColors) {
       paddingHorizontal: 8,
     },
     fieldLabel: {
+      ...bold,
       alignSelf: 'flex-start',
       fontSize: 11,
-      fontWeight: '700',
       color: colors.icon,
       letterSpacing: 0.5,
       textTransform: 'uppercase',
@@ -338,11 +367,11 @@ function makeStyles(colors: ThemeColors) {
       marginBottom: 10,
     },
     input: {
+      ...regular,
       flex: 1,
       paddingVertical: 13,
       fontSize: 15,
       color: colors.text,
-      fontWeight: '500',
     },
     eyeBtn: { padding: 6 },
     divider: {
@@ -360,9 +389,9 @@ function makeStyles(colors: ThemeColors) {
       alignSelf: 'flex-start',
     },
     errorText: {
+      ...regular,
       color: colors.danger,
       fontSize: 13,
-      fontWeight: '500',
     },
     infoPill: {
       flexDirection: 'row',
@@ -378,10 +407,10 @@ function makeStyles(colors: ThemeColors) {
       borderColor: colors.border,
     },
     infoText: {
+      ...regular,
       flex: 1,
       fontSize: 12,
       color: colors.icon,
-      fontWeight: '500',
       lineHeight: 17,
     },
     btnRow: {
@@ -399,7 +428,7 @@ function makeStyles(colors: ThemeColors) {
       borderWidth: 1,
       borderColor: colors.border,
     },
-    cancelBtnText: { color: colors.icon, fontSize: 15, fontWeight: '600' },
+    cancelBtnText: { ...bold, color: colors.icon, fontSize: 15, },
     confirmBtn: {
       flex: 1.3,
       flexDirection: 'row',
@@ -409,6 +438,6 @@ function makeStyles(colors: ThemeColors) {
       borderRadius: 14,
       paddingVertical: 14,
     },
-    confirmBtnText: { color: '#fff', fontSize: 14, fontWeight: '700' },
+    confirmBtnText: { ...bold, color: NOTEBOOK_INK, fontSize: 14, },
   });
 }

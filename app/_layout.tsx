@@ -3,17 +3,18 @@ import { View } from 'react-native';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { CustomAlertProvider } from '../components/CustomAlert';
-import { ThemeProvider, useTheme } from '../context/ThemeContext';
+import { ThemeProvider } from '../context/ThemeContext';
+import { useNotebookTheme } from '../context/NotebookTheme';
 import E2EESetupDialog from '../components/E2EESetupDialog';
 import SplashScreen from '../components/SplashScreen';
 import {
   isE2EEEnabled, verifyE2EEPassphrase, setSessionPassphrase,
-  notifyNotesChanged,
+  notifyNotesChanged, upgradeVaultEncryptionIfNeeded,
 } from '../utils/storage';
 import { startAutoSync } from '../utils/cloudSync';
 
 function AppStack() {
-  const { colors, isDark } = useTheme();
+  const { colors, isDark } = useNotebookTheme();
   const [isLocked, setIsLocked] = useState(false);
   const [checkingE2EE, setCheckingE2EE] = useState(true);
   const [splashVisible, setSplashVisible] = useState(true);
@@ -31,20 +32,20 @@ function AppStack() {
     } finally {
       setCheckingE2EE(false);
       // Start auto-sync listener (runs in background)
-      startAutoSync();
+      void startAutoSync();
     }
   };
 
   const handleUnlock = async (passphrase: string): Promise<boolean> => {
     const valid = await verifyE2EEPassphrase(passphrase);
-    if (valid) {
-      await setSessionPassphrase(passphrase);
-      setIsLocked(false);
-      // Reload notes now that we can decrypt them
-      await notifyNotesChanged();
-      return true;
-    }
-    return false;
+    if (!valid) return false;
+    setSessionPassphrase(passphrase);
+    setIsLocked(false);
+    void notifyNotesChanged()
+      .then(() => upgradeVaultEncryptionIfNeeded(passphrase))
+      .catch(err => console.warn('Vault encryption upgrade skipped:', err))
+      .finally(() => void startAutoSync());
+    return true;
   };
 
   return (

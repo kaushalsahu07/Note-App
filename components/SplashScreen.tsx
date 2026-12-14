@@ -8,7 +8,7 @@ import Animated, {
   Easing,
   runOnJS,
 } from 'react-native-reanimated';
-import { useTheme } from '../context/ThemeContext';
+import { useNotebookTheme, notebookTypography } from '../context/NotebookTheme';
 import { StatusBar } from 'expo-status-bar';
 
 interface SplashScreenProps {
@@ -17,7 +17,8 @@ interface SplashScreenProps {
 }
 
 export default function SplashScreen({ isReady, onAnimationComplete }: SplashScreenProps) {
-  const { colors, isDark } = useTheme();
+  const { colors, isDark, fontsLoaded } = useNotebookTheme();
+  const { bold, regular } = notebookTypography(fontsLoaded);
   const opacity = useSharedValue(1);
   const scale = useSharedValue(0.92);
   const contentOpacity = useSharedValue(0);
@@ -64,8 +65,8 @@ export default function SplashScreen({ isReady, onAnimationComplete }: SplashScr
             resizeMode="contain"
           />
         </View>
-        <Text style={[styles.title, { color: colors.text }]}>Notes</Text>
-        <Text style={[styles.subtitle, { color: colors.icon }]}>Private & Encrypted</Text>
+        <Text style={[styles.title, bold, { color: colors.text }]}>Notes</Text>
+        <Text style={[styles.subtitle, regular, { color: colors.icon }]}>Private & Encrypted</Text>
       </Animated.View>
     </Animated.View>
   );
@@ -108,12 +109,10 @@ const styles = StyleSheet.create({
   },
   title: {
     fontSize: 28,
-    fontWeight: '700',
     letterSpacing: -0.5,
     marginBottom: 6,
   },
   subtitle: {
     fontSize: 14,
-    fontWeight: '500',
   },
 });

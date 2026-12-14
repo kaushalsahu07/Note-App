@@ -5,25 +5,28 @@ import { useRouter, useLocalSearchParams } from 'expo-router';
 import { loadAllNotes, updateNote, Note, TodoItem } from '../../../utils/storage';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import TodoList from '../../../components/TodoList';
+import NoteLabels from '../../../components/NoteLabels';
 import Animated, { FadeInDown, useSharedValue, useAnimatedStyle, withSpring } from 'react-native-reanimated';
-import { Colors, NOTE_ACCENT_COLORS } from '../../../constants/Colors';
-import { useTheme } from '../../../context/ThemeContext';
+import { Colors } from '../../../constants/Colors';
+import { useNotebookTheme, notebookTypography, NOTEBOOK_ACTION, NOTEBOOK_INK } from '../../../context/NotebookTheme';
 import { StatusBar } from 'expo-status-bar';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function EditTodoScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { colors, isDark } = useTheme();
-  const styles = useMemo(() => makeStyles(colors), [colors]);
+  const { colors, isDark, fontsLoaded } = useNotebookTheme();
+  const { top, bottom } = useSafeAreaInsets();
+  const styles = useMemo(() => makeStyles(colors, fontsLoaded, top, bottom), [colors, fontsLoaded, top, bottom]);
   const [title, setTitle] = useState('');
   const [tasks, setTasks] = useState<TodoItem[]>([]);
+  const [labels, setLabels] = useState<string[]>([]);
   const [isSaving, setIsSaving] = useState(false);
   const [originalNote, setOriginalNote] = useState<Note | null>(null);
 
   const btnScale = useSharedValue(1);
   const btnStyle = useAnimatedStyle(() => ({ transform: [{ scale: btnScale.value }] }));
 
-  const accentColor = NOTE_ACCENT_COLORS[1]; // emerald for todos
 
   useEffect(() => {
     if (id) loadTodoData();
@@ -36,6 +39,7 @@ export default function EditTodoScreen() {
       if (todo && todo.tasks) {
         setTitle(todo.title);
         setTasks(todo.tasks);
+        setLabels(todo.labels ?? []);
         setOriginalNote(todo);
       } else {
         Alert.alert('Error', 'Todo not found');
@@ -59,6 +63,7 @@ export default function EditTodoScreen() {
         ...originalNote!,
         title: title.trim(),
         tasks,
+        labels,
         lastModified: new Date().toISOString(),
       };
       const success = await updateNote(updatedTodo);
@@ -74,7 +79,8 @@ export default function EditTodoScreen() {
   const handleCancel = () => {
     const hasChanges =
       title !== originalNote?.title ||
-      JSON.stringify(tasks) !== JSON.stringify(originalNote?.tasks);
+      JSON.stringify(tasks) !== JSON.stringify(originalNote?.tasks) ||
+      JSON.stringify(labels) !== JSON.stringify(originalNote?.labels ?? []);
     if (hasChanges) {
       Alert.alert('Discard Changes', 'Are you sure?', [
         { text: 'Keep Editing', style: 'cancel' },
@@ -97,12 +103,12 @@ export default function EditTodoScreen() {
 
         <Animated.View style={btnStyle}>
           <TouchableOpacity
-            style={[styles.saveBtn, canSave && { backgroundColor: accentColor }, !canSave && { opacity: 0.4 }]}
+            style={[styles.saveBtn, !canSave && { opacity: 0.55 }]}
             onPress={handleSave}
             disabled={!canSave || isSaving}
             activeOpacity={0.9}
           >
-            <Ionicons name="checkmark" size={18} color="#fff" />
+            <Ionicons name="checkmark" size={18} color={NOTEBOOK_INK} />
             <Text style={styles.saveBtnText}>{isSaving ? 'Saving…' : 'Save List'}</Text>
           </TouchableOpacity>
         </Animated.View>
@@ -111,6 +117,7 @@ export default function EditTodoScreen() {
       <Animated.View entering={FadeInDown.delay(100).duration(500)}>
         <TextInput
           style={styles.titleInput}
+          accessibilityLabel="List title"
           value={title}
           onChangeText={setTitle}
           placeholder="List title..."
@@ -119,8 +126,10 @@ export default function EditTodoScreen() {
         />
       </Animated.View>
 
+      <NoteLabels labels={labels} onChange={setLabels} />
+
       <Animated.View entering={FadeInDown.delay(180).duration(500)} style={{ flex: 1 }}>
-        <TodoList tasks={tasks} onTasksChange={setTasks} />
+        <TodoList tasks={tasks} onTasksChange={setTasks} colors={colors} fontsLoaded={fontsLoaded} />
       </Animated.View>
     </KeyboardAvoidingView>
   );
@@ -128,35 +137,36 @@ export default function EditTodoScreen() {
 
 type ThemeColors = typeof Colors.dark;
 
-function makeStyles(colors: ThemeColors) {
+function makeStyles(colors: ThemeColors, fontsLoaded: boolean, top: number, bottom: number) {
+  const { bold, regular } = notebookTypography(fontsLoaded);
   return StyleSheet.create({
-    container: { flex: 1, backgroundColor: colors.background },
+    container: { flex: 1, backgroundColor: colors.background, paddingBottom: bottom },
     header: {
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'center',
       paddingHorizontal: 20,
-      paddingTop: 60,
+      paddingTop: top + 12,
       paddingBottom: 16,
       borderBottomWidth: 1,
       borderBottomColor: colors.border,
     },
     backBtn: {
       flexDirection: 'row', alignItems: 'center', gap: 4,
-      paddingVertical: 6, paddingHorizontal: 4,
+      minHeight: 44, paddingVertical: 6, paddingHorizontal: 4,
     },
-    backText: { color: colors.icon, fontSize: 16, fontWeight: '500' },
+    backText: { color: colors.icon, fontSize: 16, ...regular },
     saveBtn: {
       flexDirection: 'row', alignItems: 'center', gap: 6,
-      backgroundColor: colors.surfaceSolid,
+      backgroundColor: NOTEBOOK_ACTION,
       paddingVertical: 10, paddingHorizontal: 18,
       borderRadius: 22, borderWidth: 1, borderColor: colors.border,
     },
-    saveBtnText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+    saveBtnText: { color: NOTEBOOK_INK, fontSize: 15, ...bold },
     titleInput: {
-      fontSize: 28, fontWeight: '800', color: colors.text,
+      fontSize: 34, ...bold, color: colors.text,
       paddingHorizontal: 22, paddingTop: 22, paddingBottom: 8,
-      letterSpacing: -0.8,
+      letterSpacing: -1.2,
     },
   });
 }

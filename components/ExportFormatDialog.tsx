@@ -3,7 +3,7 @@ import { View, Modal, StyleSheet, Text, TouchableOpacity } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import Animated, { ZoomIn, FadeInDown } from 'react-native-reanimated';
 import { Colors } from '../constants/Colors';
-import { useTheme } from '../context/ThemeContext';
+import { useNotebookTheme, notebookTypography, NOTEBOOK_COLORS, NOTEBOOK_INK } from '../context/NotebookTheme';
 
 interface ExportFormatDialogProps {
   visible: boolean;
@@ -15,8 +15,8 @@ interface ExportFormatDialogProps {
 export default function ExportFormatDialog({
   visible, onClose, onSelectFormat, title = 'Export Format',
 }: ExportFormatDialogProps) {
-  const { colors } = useTheme();
-  const styles = useMemo(() => makeStyles(colors), [colors]);
+  const { colors, fontsLoaded } = useNotebookTheme();
+  const styles = useMemo(() => makeStyles(colors, fontsLoaded), [colors, fontsLoaded]);
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -28,10 +28,10 @@ export default function ExportFormatDialog({
               <Ionicons name="download-outline" size={24} color={colors.accent} />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.title}>{title}</Text>
+              <Text accessibilityRole="header" style={styles.title}>{title}</Text>
               <Text style={styles.subtitle}>Choose how to export your data</Text>
             </View>
-            <TouchableOpacity style={styles.closeBtn} onPress={onClose}>
+            <TouchableOpacity style={styles.closeBtn} accessibilityRole="button" accessibilityLabel="Close export options" onPress={onClose}>
               <Ionicons name="close" size={18} color={colors.icon} />
             </TouchableOpacity>
           </View>
@@ -43,8 +43,8 @@ export default function ExportFormatDialog({
               onPress={() => onSelectFormat(false)}
               activeOpacity={0.8}
             >
-              <View style={[styles.optionIcon, { backgroundColor: `${colors.success}18` }]}>
-                <Ionicons name="document-text-outline" size={22} color={colors.success} />
+              <View style={[styles.optionIcon, { backgroundColor: NOTEBOOK_COLORS[3] }]}>
+                <Ionicons name="document-text-outline" size={22} color={NOTEBOOK_INK} />
               </View>
               <View style={styles.optionContent}>
                 <Text style={styles.optionTitle}>Plain Text</Text>
@@ -63,8 +63,8 @@ export default function ExportFormatDialog({
               onPress={() => onSelectFormat(true)}
               activeOpacity={0.8}
             >
-              <View style={[styles.optionIcon, { backgroundColor: `${colors.accent}18` }]}>
-                <Ionicons name="shield-checkmark" size={22} color={colors.accent} />
+              <View style={[styles.optionIcon, { backgroundColor: NOTEBOOK_COLORS[1] }]}>
+                <Ionicons name="shield-checkmark" size={22} color={NOTEBOOK_INK} />
               </View>
               <View style={styles.optionContent}>
                 <Text style={styles.optionTitle}>Encrypted (E2EE)</Text>
@@ -91,11 +91,12 @@ export default function ExportFormatDialog({
 
 type ThemeColors = typeof Colors.dark;
 
-function makeStyles(colors: ThemeColors) {
+function makeStyles(colors: ThemeColors, fontsLoaded: boolean) {
+  const { bold, regular } = notebookTypography(fontsLoaded);
   return StyleSheet.create({
     overlay: {
       flex: 1,
-      backgroundColor: 'rgba(8, 12, 20, 0.85)',
+      backgroundColor: 'rgba(16, 16, 18, 0.85)',
       justifyContent: 'center',
       alignItems: 'center',
       padding: 24,
@@ -126,16 +127,16 @@ function makeStyles(colors: ThemeColors) {
       alignItems: 'center',
     },
     title: {
+      ...bold,
       fontSize: 18,
-      fontWeight: '800',
       color: colors.text,
       letterSpacing: -0.4,
     },
     subtitle: {
+      ...regular,
       fontSize: 12,
       color: colors.icon,
       marginTop: 2,
-      fontWeight: '500',
     },
     closeBtn: {
       width: 32,
@@ -167,17 +168,17 @@ function makeStyles(colors: ThemeColors) {
     },
     optionContent: { flex: 1 },
     optionTitle: {
+      ...bold,
       fontSize: 15,
-      fontWeight: '700',
       color: colors.text,
       letterSpacing: -0.2,
       marginBottom: 3,
     },
     optionDesc: {
+      ...regular,
       fontSize: 12,
       color: colors.icon,
       lineHeight: 17,
-      fontWeight: '500',
     },
     infoPill: {
       flexDirection: 'row',
@@ -192,10 +193,10 @@ function makeStyles(colors: ThemeColors) {
       borderColor: colors.border,
     },
     infoText: {
+      ...regular,
       flex: 1,
       fontSize: 12,
       color: colors.icon,
-      fontWeight: '500',
       lineHeight: 17,
     },
   });

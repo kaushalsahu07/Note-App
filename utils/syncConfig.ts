@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
 
 // ─── Storage Keys ────────────────────────────────────────────────────
 const SYNC_API_URL_KEY = '@sync_api_url';
@@ -17,6 +18,7 @@ let _sessionPassword: string | null = null;
 
 export async function setSyncSessionPassword(password: string): Promise<void> {
   _sessionPassword = password;
+  if (Platform.OS === 'web') return;
   try {
     await SecureStore.setItemAsync(SYNC_PASSWORD_KEY, password);
   } catch (err) {
@@ -25,7 +27,7 @@ export async function setSyncSessionPassword(password: string): Promise<void> {
 }
 
 export async function getSyncSessionPassword(): Promise<string | null> {
-  if (_sessionPassword) return _sessionPassword;
+  if (_sessionPassword || Platform.OS === 'web') return _sessionPassword;
   // Restore from SecureStore on app restart
   try {
     const stored = await SecureStore.getItemAsync(SYNC_PASSWORD_KEY);
@@ -41,6 +43,7 @@ export async function getSyncSessionPassword(): Promise<string | null> {
 
 export async function clearSyncSession(): Promise<void> {
   _sessionPassword = null;
+  if (Platform.OS === 'web') return;
   try {
     await SecureStore.deleteItemAsync(SYNC_PASSWORD_KEY);
   } catch (err) {
@@ -119,7 +122,7 @@ export async function setAutoSyncEnabled(enabled: boolean): Promise<void> {
 
 export async function isLoggedIn(): Promise<boolean> {
   const token = await getAuthToken();
-  return !!token;
+  return !!token && !!(await getSyncSessionPassword());
 }
 
 // ─── Full Logout ─────────────────────────────────────────────────────

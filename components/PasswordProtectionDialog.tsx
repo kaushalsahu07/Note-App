@@ -3,7 +3,7 @@ import { View, TextInput, Modal, StyleSheet, Text, TouchableOpacity, KeyboardAvo
 import Ionicons from '@expo/vector-icons/Ionicons';
 import Animated, { ZoomIn } from 'react-native-reanimated';
 import { Colors } from '../constants/Colors';
-import { useTheme } from '../context/ThemeContext';
+import { useNotebookTheme, notebookTypography, NOTEBOOK_ACTION, NOTEBOOK_INK, NOTEBOOK_COLORS } from '../context/NotebookTheme';
 
 interface PasswordProtectionDialogProps {
   visible: boolean;
@@ -19,8 +19,8 @@ export default function PasswordProtectionDialog({
   const [hint, setHint] = useState('');
   const [error, setError] = useState('');
   const [showPw, setShowPw] = useState(false);
-  const { colors } = useTheme();
-  const styles = useMemo(() => makeStyles(colors), [colors]);
+  const { colors, fontsLoaded } = useNotebookTheme();
+  const styles = useMemo(() => makeStyles(colors, fontsLoaded), [colors, fontsLoaded]);
 
   const handleSet = () => {
     if (password.length < 4) {
@@ -52,7 +52,7 @@ export default function PasswordProtectionDialog({
       <KeyboardAvoidingView style={styles.overlay} behavior="padding">
         <Animated.View entering={ZoomIn.duration(350)} style={styles.dialog}>
           <View style={styles.iconWrap}>
-            <Ionicons name="shield-checkmark" size={28} color={colors.accentTertiary} />
+            <Ionicons name="shield-checkmark" size={28} color={NOTEBOOK_INK} />
           </View>
 
           <Text style={styles.title}>Set Password</Text>
@@ -116,7 +116,7 @@ export default function PasswordProtectionDialog({
               onPress={handleSet}
               disabled={!password.trim() || !confirm.trim()}
             >
-              <Ionicons name="shield-checkmark-outline" size={15} color="#fff" />
+              <Ionicons name="shield-checkmark-outline" size={15} color={NOTEBOOK_INK} />
               <Text style={styles.confirmBtnText}>Set Password</Text>
             </TouchableOpacity>
           </View>
@@ -128,11 +128,12 @@ export default function PasswordProtectionDialog({
 
 type ThemeColors = typeof Colors.dark;
 
-function makeStyles(colors: ThemeColors) {
+function makeStyles(colors: ThemeColors, fontsLoaded: boolean) {
+  const { bold, regular } = notebookTypography(fontsLoaded);
   return StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(8, 12, 20, 0.88)',
+    backgroundColor: 'rgba(16, 16, 18, 0.88)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 28,
@@ -151,7 +152,7 @@ function makeStyles(colors: ThemeColors) {
     width: 64,
     height: 64,
     borderRadius: 32,
-    backgroundColor: colors.glassLight,
+    backgroundColor: NOTEBOOK_COLORS[0],
     borderWidth: 1,
     borderColor: colors.border,
     justifyContent: 'center',
@@ -159,13 +160,14 @@ function makeStyles(colors: ThemeColors) {
     marginBottom: 16,
   },
   title: {
+    ...bold,
     fontSize: 22,
-    fontWeight: '800',
     color: colors.text,
     letterSpacing: -0.5,
     marginBottom: 6,
   },
   subtitle: {
+    ...regular,
     fontSize: 14,
     color: colors.icon,
     marginBottom: 22,
@@ -183,11 +185,11 @@ function makeStyles(colors: ThemeColors) {
     marginBottom: 12,
   },
   input: {
+    ...regular,
     flex: 1,
     paddingVertical: 14,
     fontSize: 16,
     color: colors.text,
-    fontWeight: '500',
   },
   eyeBtn: { padding: 6 },
   errorRow: {
@@ -199,9 +201,9 @@ function makeStyles(colors: ThemeColors) {
     alignSelf: 'flex-start',
   },
   errorText: {
+    ...regular,
     color: colors.danger,
     fontSize: 13,
-    fontWeight: '500',
   },
   btnRow: {
     flexDirection: 'row',
@@ -218,17 +220,17 @@ function makeStyles(colors: ThemeColors) {
     borderWidth: 1,
     borderColor: colors.border,
   },
-  cancelBtnText: { color: colors.icon, fontSize: 15, fontWeight: '600' },
+  cancelBtnText: { ...bold, color: colors.icon, fontSize: 15, },
   confirmBtn: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    backgroundColor: colors.accentTertiary,
+    backgroundColor: NOTEBOOK_ACTION,
     borderRadius: 14,
     paddingVertical: 14,
   },
-  confirmBtnText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  confirmBtnText: { ...bold, color: NOTEBOOK_INK, fontSize: 15, },
   });
 }

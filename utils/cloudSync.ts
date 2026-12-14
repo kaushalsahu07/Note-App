@@ -2,8 +2,8 @@ import { gzipSync, gunzipSync } from 'fflate';
 import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState, AppStateStatus, Platform } from 'react-native';
-import { decrypt, isEncryptedData } from './encryption';
-import { getSessionPassphrase, isE2EEEnabled, replaceAllNotesAndPasswords } from './storage';
+import { cloudBackupBytes, decrypt, isEncryptedData, isPasswordBackup, openPasswordBackup, sealCloudBackup } from './encryption';
+import { applyVaultChanges, getSessionPassphrase, isE2EEEnabled, type Note, type SavedPassword } from './storage';
 import {
   getSyncApiUrl, getAuthToken, setAuthToken, setSyncEmail,
   clearAllSyncData, setLastSyncTime, getLastSyncTime,
@@ -16,12 +16,20 @@ import * as Crypto from 'expo-crypto';
 const NOTES_KEY = '@notes_v1';
 const PASSWORDS_KEY = 'saved_passwords';
 const AUTO_SYNC_INTERVAL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const VAULT_LOCKED_MESSAGE = 'Unlock the vault before syncing.';
+
+class VaultLockedError extends Error {
+  constructor() {
+    super(VAULT_LOCKED_MESSAGE);
+  }
+}
 
 // ─── Types ───────────────────────────────────────────────────────────
 
-interface SyncBundle {
-  notes: any[];
-  passwords: any[];
+type SyncItem = { id: string; lastModified?: string; date?: string };
+type VaultData = { notes: Note[]; passwords: SavedPassword[] };
+
+interface SyncBundle extends VaultData {
   timestamp: string;
   version: string;
 }
@@ -30,44 +38,74 @@ const digest = (value: string) => Crypto.digestStringAsync(Crypto.CryptoDigestAl
 async function accountKey() {
   return digest(JSON.stringify([await getSyncApiUrl(), await getSyncEmail()]));
 }
-const webSessionKeys = new Map<string, string>();
 
-export async function saveRecoveryKey(key: string) {
-  const scope = await accountKey();
-  const oldKey = Platform.OS === 'web' ? webSessionKeys.get(scope) : await SecureStore.getItemAsync('cloudKey.' + scope);
-  if (oldKey !== key) await AsyncStorage.removeItem('syncBase.' + scope);
-  if (Platform.OS === 'web') webSessionKeys.set(scope, key);
-  else await SecureStore.setItemAsync('cloudKey.' + scope, key);
+async function readSavedDeviceCloudKey(scope: string): Promise<string | null> {
+  if (Platform.OS === 'web') return null;
+  try {
+    return await SecureStore.getItemAsync('cloudKey.' + scope);
+  } catch {
+    return null;
+  }
 }
-async function recoveryKey() {
-  const scope = await accountKey();
-  const key = Platform.OS === 'web' ? webSessionKeys.get(scope) : await SecureStore.getItemAsync('cloudKey.' + scope);
-  if (!key) throw new Error('Log in again to set up your cloud recovery key.');
-  return Crypto.AESEncryptionKey.import(key, 'hex');
+
+async function clearSavedDeviceCloudKey(scope: string): Promise<void> {
+  if (Platform.OS === 'web') return;
+  try {
+    await SecureStore.deleteItemAsync?.('cloudKey.' + scope);
+  } catch {
+    // Ignore cleanup errors for legacy device keys.
+  }
 }
+
 type ItemVersion = [string, string];
-interface Baseline { checksum: string; notes: ItemVersion[]; passwords: ItemVersion[]; fingerprint: string }
-function version(item: {lastModified?: string; date?: string}) {
+interface Baseline { passwordBackup?: boolean; checksum: string; notes: ItemVersion[]; passwords: ItemVersion[]; fingerprint: string }
+function version(item: SyncItem) {
   return item.lastModified || item.date || '';
 }
 async function readBaseline(): Promise<Baseline | null> {
   return JSON.parse(await AsyncStorage.getItem('syncBase.' + await accountKey()) || 'null');
 }
-async function saveBaseline(checksum: string, notes: any[], passwords: any[], fingerprint: string) {
+async function saveBaseline(checksum: string, { notes, passwords }: VaultData, fingerprint: string, passwordBackup: boolean) {
   await AsyncStorage.setItem('syncBase.' + await accountKey(), JSON.stringify({
-    checksum, notes: notes.map(n => [n.id, version(n)]), passwords: passwords.map(p => [p.id, version(p)]), fingerprint
+    passwordBackup, checksum, notes: notes.map(n => [n.id, version(n)]), passwords: passwords.map(p => [p.id, version(p)]), fingerprint
   }));
 }
-async function readVault() {
+
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+    const record = item as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(record).sort().map(key => [key, record[key]]));
+  });
+}
+
+function vaultFingerprint({ notes, passwords }: VaultData) {
+  const byId = (a: SyncItem, b: SyncItem) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  return digest(canonicalJson([[...notes].sort(byId), [...passwords].sort(byId)]));
+}
+
+function isVaultList<T extends SyncItem>(value: unknown): value is T[] {
+  return Array.isArray(value) && value.every(item => typeof item?.id === 'string') &&
+    new Set(value.map(item => item.id)).size === value.length;
+}
+async function getVaultPassphrase() {
+  const encrypted = await isE2EEEnabled();
   const passphrase = getSessionPassphrase();
-  if (await isE2EEEnabled() && !passphrase) throw new Error('Unlock the vault before syncing.');
+  if (encrypted && !passphrase) throw new VaultLockedError();
+  return passphrase;
+}
+
+async function readVault() {
+  const passphrase = await getVaultPassphrase();
   const raw = await AsyncStorage.multiGet([NOTES_KEY, PASSWORDS_KEY]);
-  const [notes, passwords] = await Promise.all(raw.map(async ([, value]): Promise<any[]> => {
-    if (isEncryptedData(value) && !passphrase) throw new Error('Unlock the vault before syncing.');
-    const list = JSON.parse(value && isEncryptedData(value) ? await decrypt(value, passphrase!) : value ?? '[]');
-    if (!Array.isArray(list) || list.some(item => typeof item?.id !== 'string') || new Set(list.map(item => item.id)).size !== list.length) throw new Error('Invalid vault data.');
-    return list;
-  }));
+  const values = new Map(raw);
+  const readList = async (key: string): Promise<unknown> => {
+    const value = values.get(key);
+    if (isEncryptedData(value) && !passphrase) throw new VaultLockedError();
+    return JSON.parse(value && isEncryptedData(value) ? await decrypt(value, passphrase!) : value ?? '[]');
+  };
+  const [notes, passwords] = await Promise.all([readList(NOTES_KEY), readList(PASSWORDS_KEY)]);
+  if (!isVaultList<Note>(notes) || !isVaultList<SavedPassword>(passwords)) throw new Error('Invalid vault data.');
   return { notes, passwords, raw };
 }
 
@@ -82,6 +120,7 @@ interface SyncStatusResponse {
   exists: boolean;
   updatedAt?: string;
   sizeBytes?: number;
+  error?: string;
 }
 
 interface PullResponse {
@@ -92,6 +131,12 @@ interface PullResponse {
 }
 
 // ─── API Helpers ─────────────────────────────────────────────────────
+
+class SyncHttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
 
 export async function testServerConnection(urlToTest?: string): Promise<{ success: boolean; message: string }> {
   try {
@@ -124,15 +169,46 @@ export async function testServerConnection(urlToTest?: string): Promise<{ succes
   }
 }
 
+let refreshAuthPromise: Promise<string> | null = null;
+
+async function refreshAuthToken(): Promise<string> {
+  if (refreshAuthPromise) return refreshAuthPromise;
+  refreshAuthPromise = (async () => {
+    const [email, password] = await Promise.all([getSyncEmail(), getSyncSessionPassword()]);
+    if (!email || !password) {
+      throw new SyncHttpError(401, 'Session expired. Please log in again.');
+    }
+    try {
+      const auth = await apiRequest<AuthResponse>('/api/auth/login', {
+        method: 'POST',
+        body: { email: email.toLowerCase().trim(), password },
+        retryAuth: false,
+      });
+      await setAuthToken(auth.token);
+      return auth.token;
+    } catch (err) {
+      if (err instanceof SyncHttpError && err.status === 401) {
+        await logout();
+        throw new SyncHttpError(401, 'Session expired. Please log in again.');
+      }
+      throw err;
+    }
+  })().finally(() => {
+    refreshAuthPromise = null;
+  });
+  return refreshAuthPromise;
+}
+
 async function apiRequest<T>(
   endpoint: string,
   options: {
     method?: string;
     body?: any;
     requireAuth?: boolean;
+    retryAuth?: boolean;
   } = {}
 ): Promise<T> {
-  const { method = 'GET', body, requireAuth = false } = options;
+  const { method = 'GET', body, requireAuth = false, retryAuth = true } = options;
   const rawBaseUrl = await getSyncApiUrl();
   const baseUrl = rawBaseUrl.trim().replace(/\/+$/, '');
   const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
@@ -161,7 +237,7 @@ async function apiRequest<T>(
     );
   }
 
-  // Read as text first to oavid JSON parse crashes on HTML error pages
+  // Read as text first to avoid JSON parse crashes on HTML error pages
   const rawText = await response.text();
 
   let data: any;
@@ -181,7 +257,11 @@ async function apiRequest<T>(
   }
 
   if (!response.ok) {
-    throw new Error(data.error || `Request failed with status ${response.status}`);
+    if (response.status === 401 && requireAuth && retryAuth) {
+      await refreshAuthToken();
+      return apiRequest<T>(endpoint, { method, body, requireAuth, retryAuth: false });
+    }
+    throw new SyncHttpError(response.status, data.error || `Request failed with status ${response.status}`);
   }
 
   return data as T;
@@ -224,7 +304,15 @@ export async function login(email: string, password: string): Promise<{ success:
 }
 
 export async function logout(): Promise<void> {
-  webSessionKeys.clear();
+  try {
+    const email = await getSyncEmail();
+    if (email) {
+      const scope = await accountKey();
+      await AsyncStorage.removeItem('syncBase.' + scope);
+    }
+  } catch {
+    // Best-effort baseline cleanup before clearing session data.
+  }
   await clearAllSyncData();
 }
 
@@ -232,7 +320,7 @@ export async function logout(): Promise<void> {
 
 /**
  * Push local notes + passwords to the cloud (encrypted).
- * The recovery key stays on the device.
+ * Older backups are upgraded after successful authentication.
  */
 let syncBusy = false;
 async function runExclusive<T extends { success: boolean; error?: string }>(action: () => Promise<T>): Promise<T | {success: false; error: string}> {
@@ -242,205 +330,267 @@ async function runExclusive<T extends { success: boolean; error?: string }>(acti
   finally { syncBusy = false; }
 }
 
-export function pushToCloud() { return runExclusive(uploadSnapshot); }
+type CloudSnapshot = { checksum: string; vault: VaultData; requiresUpgrade: boolean };
 
-async function uploadSnapshot(): Promise<{ success: boolean; error?: string }> {
+async function downloadSnapshot(password: string): Promise<CloudSnapshot | null> {
+  let response: PullResponse;
+  try {
+    response = await apiRequest<PullResponse>('/api/sync/pull', { method: 'POST', requireAuth: true });
+  } catch (error) {
+    if (error instanceof SyncHttpError && error.status === 404) return null;
+    throw error;
+  }
+
+  if (await digest(response.data) !== response.checksum) {
+    throw new Error('Data integrity check failed — data may be corrupted');
+  }
+
+  let plaintext: string;
+  let requiresUpgrade = false;
+  if (response.data.startsWith('cloud:v2:')) {
+    const bytes = cloudBackupBytes(response.data);
+    requiresUpgrade = !isPasswordBackup(bytes);
+    let compressed: Uint8Array;
+    if (requiresUpgrade) {
+      const savedDeviceKey = await readSavedDeviceCloudKey(await accountKey());
+      if (!savedDeviceKey || !/^[a-f0-9]{64}$/i.test(savedDeviceKey)) {
+        throw new Error('This cloud backup uses an older format that cannot be opened with your password. Delete Cloud Data and sync again.');
+      }
+      try {
+        const key = await Crypto.AESEncryptionKey.import(savedDeviceKey.toLowerCase(), 'hex');
+        compressed = await Crypto.aesDecryptAsync(Crypto.AESSealedData.fromCombined(bytes), key);
+      } catch {
+        throw new Error('This cloud backup uses an older format that cannot be opened with your password. Delete Cloud Data and sync again.');
+      }
+    } else {
+      try {
+        compressed = await openPasswordBackup(bytes, password);
+      } catch {
+        throw new Error('Could not open this backup. Sign in with the password used to create it.');
+      }
+    }
+    try {
+      plaintext = new TextDecoder().decode(gunzipSync(compressed));
+    } catch {
+      throw new Error('The backup opened but its compressed data could not be read.');
+    }
+  } else if (isEncryptedData(response.data)) {
+    try {
+      plaintext = await decrypt(response.data, password);
+    } catch {
+      throw new Error('This older backup could not be opened with your cloud account password.');
+    }
+  } else {
+    throw new Error('This cloud backup format is unsupported.');
+  }
+  const vault = JSON.parse(plaintext);
+  if (!isVaultList<Note>(vault?.notes) || !isVaultList<SavedPassword>(vault?.passwords)) {
+    throw new Error('Invalid cloud backup. Sync stopped.');
+  }
+  return { checksum: response.checksum, vault, requiresUpgrade };
+}
+
+function mergeItems<T extends SyncItem>(local: T[], cloud: T[], previous: ItemVersion[] = []) {
+  const previousVersions = new Map(previous);
+  const remainingCloud = new Map(cloud.map(item => [item.id, item]));
+  const items: T[] = [];
+  let changed = false;
+  let updatedFromCloud = 0;
+  let keptLocal = 0;
+  let newFromCloud = 0;
+
+  for (const item of local) {
+    const remote = remainingCloud.get(item.id);
+    remainingCloud.delete(item.id);
+    if (!remote) {
+      if (previousVersions.get(item.id) === version(item)) {
+        changed = true;
+      } else {
+        items.push(item);
+        keptLocal++;
+      }
+    } else if (canonicalJson(item) === canonicalJson(remote)) {
+      items.push(item);
+    } else if ((Date.parse(version(remote)) || 0) >= (Date.parse(version(item)) || 0)) {
+      items.push(remote);
+      changed = true;
+      updatedFromCloud++;
+    } else {
+      items.push(item);
+      keptLocal++;
+    }
+  }
+
+  for (const item of remainingCloud.values()) {
+    if (previousVersions.get(item.id) === version(item)) continue;
+    items.push(item);
+    changed = true;
+    newFromCloud++;
+  }
+  return { items: changed ? items : local, updatedFromCloud, keptLocal, newFromCloud };
+}
+
+async function mergeIntoLocalVault(
+  cloud: VaultData,
+  baseline: Baseline | null,
+  local: Awaited<ReturnType<typeof readVault>>,
+) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) local = await readVault();
+    const notes = mergeItems(local.notes, cloud.notes, baseline?.notes);
+    const passwords = mergeItems(local.passwords, cloud.passwords, baseline?.passwords);
+    const notesChanged = notes.items !== local.notes;
+    const passwordsChanged = passwords.items !== local.passwords;
+    if (notesChanged || passwordsChanged) {
+      const applied = await applyVaultChanges({
+        notes: notesChanged ? notes.items : undefined,
+        passwords: passwordsChanged ? passwords.items : undefined,
+      }, local.raw);
+      if (!applied) continue;
+    }
+    return {
+      vault: { notes: notes.items, passwords: passwords.items },
+      mergeStats: {
+        totalNotes: notes.items.length,
+        updatedFromCloud: notes.updatedFromCloud,
+        keptLocal: notes.keptLocal,
+        newFromCloud: notes.newFromCloud,
+      },
+    };
+  }
+  throw new Error('Local data changed during sync. Try again.');
+}
+
+async function rememberCloudSnapshot(
+  snapshot: CloudSnapshot,
+  baseline: Baseline | null,
+) {
+  const fingerprint = await vaultFingerprint(snapshot.vault);
+  if (baseline?.checksum !== snapshot.checksum || baseline.fingerprint !== fingerprint || baseline.passwordBackup !== !snapshot.requiresUpgrade) {
+    await saveBaseline(snapshot.checksum, snapshot.vault, fingerprint, !snapshot.requiresUpgrade);
+  }
+  return fingerprint;
+}
+
+async function writeSnapshot(vault: VaultData, password: string, previous: string | null) {
+  const bundle: SyncBundle = {
+    notes: vault.notes,
+    passwords: vault.passwords,
+    timestamp: new Date().toISOString(),
+    version: '1.0',
+  };
+  const compressed = gzipSync(new TextEncoder().encode(JSON.stringify(bundle)));
+  const data = await sealCloudBackup(compressed, password);
+  const checksum = await digest(data);
+  await apiRequest('/api/sync/v2/push', {
+    method: 'POST',
+    body: { data, checksum, previous },
+    requireAuth: true,
+  });
+  return checksum;
+}
+
+export interface MergeStats {
+  totalNotes: number;
+  updatedFromCloud: number;
+  keptLocal: number;
+  newFromCloud: number;
+}
+
+export type SyncResult = {
+  success: boolean;
+  error?: string;
+  mergeStats?: MergeStats;
+};
+
+export function pushToCloud(): Promise<SyncResult> {
+  return runExclusive(uploadSnapshot);
+}
+
+function syncFailure(error: unknown): SyncResult {
+  const message = error instanceof Error ? error.message : 'Cloud sync failed.';
+  return { success: false, error: message };
+}
+
+async function uploadSnapshot(): Promise<SyncResult> {
   try {
     const password = await getSyncSessionPassword();
-    if (!password) {
-      return { success: false, error: 'Please log in again to sync' };
-    }
+    if (!password) return { success: false, error: 'Please log in again to sync' };
 
-    let { notes: notesArray, passwords: passwordsArray } = await readVault();
-    let baseline = await readBaseline();
-    const status = await apiRequest<SyncStatusResponse>('/api/sync/status', { requireAuth: true });
-    if (status.exists && baseline && baseline.checksum !== status.checksum && status.checksum) {
-      const merged = await restoreSnapshot();
-      if (!merged.success) throw new Error(merged.error);
-      baseline = await readBaseline();
-      ({notes: notesArray, passwords: passwordsArray} = await readVault());
-      status.checksum = baseline?.checksum;
-    }
-    if (status.exists && (!baseline || baseline.checksum !== status.checksum)) {
-      throw new Error('Restore from cloud once before uploading to this account.');
-    }
-    if (!status.exists && baseline) throw new Error('The cloud backup was deleted on another device.');
-    const fingerprint = await digest(JSON.stringify([notesArray, passwordsArray]));
-    if (status.exists && baseline?.fingerprint === fingerprint) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const local = await readVault();
+      const baseline = await readBaseline();
+      const status = await apiRequest<SyncStatusResponse>('/api/sync/status', { requireAuth: true });
+      const localFingerprint = await vaultFingerprint(local);
+      if (status.exists && baseline?.passwordBackup && baseline.checksum === status.checksum && baseline.fingerprint === localFingerprint) {
+        await setLastSyncTime(new Date().toISOString());
+        return {
+          success: true,
+          mergeStats: { totalNotes: local.notes.length, updatedFromCloud: 0, keptLocal: 0, newFromCloud: 0 },
+        };
+      }
+
+      const cloud = status.exists ? await downloadSnapshot(password) : null;
+      const mergedResult = cloud ? await mergeIntoLocalVault(cloud.vault, baseline, local) : null;
+      const merged = mergedResult ? mergedResult.vault : local;
+      const mergeStats: MergeStats = mergedResult
+        ? mergedResult.mergeStats
+        : { totalNotes: local.notes.length, updatedFromCloud: 0, keptLocal: local.notes.length, newFromCloud: 0 };
+      const fingerprint = cloud ? await vaultFingerprint(merged) : localFingerprint;
+      const cloudFingerprint = cloud ? await rememberCloudSnapshot(cloud, baseline) : null;
+      if (!cloud?.requiresUpgrade && fingerprint === cloudFingerprint) {
+        await setLastSyncTime(new Date().toISOString());
+        return { success: true, mergeStats };
+      }
+
+      let checksum: string;
+      try {
+        checksum = await writeSnapshot(merged, password, cloud?.checksum ?? null);
+      } catch (error) {
+        if (error instanceof SyncHttpError && error.status === 409) continue;
+        throw error;
+      }
+
+      if (cloud?.requiresUpgrade) {
+        await clearSavedDeviceCloudKey(await accountKey());
+      }
+      await saveBaseline(checksum, merged, fingerprint, true);
       await setLastSyncTime(new Date().toISOString());
-      return {success: true};
+      return { success: true, mergeStats };
     }
-    // Bundle data
-    const bundle: SyncBundle = {
-      notes: notesArray,
-      passwords: passwordsArray,
-      timestamp: new Date().toISOString(),
-      version: '1.0',
-    };
-
-    // Encrypt the entire bundle with the user's password
-    const plaintext = JSON.stringify(bundle);
-    const encryptedData = 'cloud:v2:' + await (await Crypto.aesEncryptAsync(gzipSync(new TextEncoder().encode(plaintext)), await recoveryKey())).combined('base64');
-
-    // Compute checksum
-    const checksum = await Crypto.digestStringAsync(
-      Crypto.CryptoDigestAlgorithm.SHA256,
-      encryptedData
-    );
-
-    // Push to server
-    await apiRequest('/api/sync/v2/push', {
-      method: 'POST',
-      body: { data: encryptedData, checksum, previous: baseline?.checksum ?? null },
-      requireAuth: true,
-    });
-
-    await saveBaseline(checksum, notesArray, passwordsArray, fingerprint);
-    await setLastSyncTime(new Date().toISOString());
-    return { success: true };
-  } catch (err: any) {
-    console.error('Push to cloud failed:', err);
-    return { success: false, error: err.message };
+    return { success: false, error: 'Cloud data kept changing during sync. Try again.' };
+  } catch (err) {
+    return syncFailure(err);
   }
 }
 
-/**
- * Pull notes + passwords from the cloud and MERGE with local data.
- * - Cloud versions take priority for notes/passwords with the same ID.
- * - Local-only notes/passwords are preserved.
- */
-export function pullFromCloud(): ReturnType<typeof restoreSnapshot> { return runExclusive(restoreSnapshot); }
+export function pullFromCloud(): Promise<SyncResult> {
+  return runExclusive(restoreSnapshot);
+}
 
-async function restoreSnapshot(): Promise<{
-  success: boolean;
-  error?: string;
-  mergeStats?: { totalNotes: number; updatedFromCloud: number; keptLocal: number; newFromCloud: number };
-}> {
+async function restoreSnapshot(): Promise<SyncResult> {
   try {
     const password = await getSyncSessionPassword();
-    if (!password) {
-      return { success: false, error: 'Please log in again to sync' };
-    }
+    if (!password) return { success: false, error: 'Please log in again to sync' };
 
-    // Pull from server
-    const response = await apiRequest<PullResponse>('/api/sync/pull', {
-      method: 'POST',
-      requireAuth: true,
-    });
+    await getVaultPassphrase();
+    const cloud = await downloadSnapshot(password);
+    if (!cloud) return { success: false, error: 'No cloud data found.' };
 
-    // Verify checksum
-    const computedChecksum = await Crypto.digestStringAsync(
-      Crypto.CryptoDigestAlgorithm.SHA256,
-      response.data
-    );
-
-    if (computedChecksum !== response.checksum) {
-      return { success: false, error: 'Data integrity check failed — data may be corrupted' };
-    }
-
-    // Decrypt with user's password
-    let decryptedJson: string;
-    try {
-      decryptedJson = response.data.startsWith('cloud:v2:')
-        ? new TextDecoder().decode(gunzipSync(await Crypto.aesDecryptAsync(Crypto.AESSealedData.fromCombined(response.data.slice(9)), await recoveryKey())))
-        : await decrypt(response.data, password);
-    } catch {
-      return { success: false, error: 'Decryption failed — wrong password or corrupted data' };
-    }
-
-    const bundle: SyncBundle = JSON.parse(decryptedJson);
-    for (const list of [bundle.notes, bundle.passwords]) {
-      if (!Array.isArray(list) || list.some(item => typeof item?.id !== 'string') ||
-          new Set(list.map(item => item.id)).size !== list.length) throw new Error('Invalid cloud backup. Restore stopped.');
-    }
-
-    // ─── Load existing local data ───────────────────────────────
-    const { notes: localNotes, passwords: localPasswords, raw } = await readVault();
     const baseline = await readBaseline();
-    const previousNoteVersions = new Map(baseline?.notes);
-    const previousPasswordVersions = new Map(baseline?.passwords);
-    const localNotesMap = new Map<string, any>(localNotes.map(n => [n.id, n]));
-    let updatedFromCloud = 0;
-    let keptLocal = 0;
-    let newFromCloud = 0;
-
-    const mergedNotesMap = new Map<string, any>();
-
-    for (const cloudNote of bundle.notes) {
-      const localNote = localNotesMap.get(cloudNote.id);
-      if (!localNote) {
-        if (previousNoteVersions.get(cloudNote.id) === version(cloudNote)) continue;
-        mergedNotesMap.set(cloudNote.id, cloudNote);
-        newFromCloud++;
-      } else {
-        const cloudTime = new Date(cloudNote.lastModified || cloudNote.date || 0).getTime();
-        const localTime = new Date(localNote.lastModified || localNote.date || 0).getTime();
-        if (cloudTime >= localTime) {
-          mergedNotesMap.set(cloudNote.id, cloudNote);
-          updatedFromCloud++;
-        } else {
-          mergedNotesMap.set(localNote.id, localNote);
-          keptLocal++;
-        }
-      }
+    if (cloud.requiresUpgrade) {
+      // Re-encrypt only the remote data. Restore must never upload local-only items.
+      cloud.checksum = await writeSnapshot(cloud.vault, password, cloud.checksum);
+      cloud.requiresUpgrade = false;
+      await clearSavedDeviceCloudKey(await accountKey());
     }
-
-    for (const localNote of localNotes) {
-      if (!mergedNotesMap.has(localNote.id) && previousNoteVersions.get(localNote.id) !== version(localNote)) {
-        mergedNotesMap.set(localNote.id, localNote);
-        keptLocal++;
-      }
-    }
-
-    const mergedNotes = Array.from(mergedNotesMap.values());
-
-    // ─── Merge passwords: timestamp-aware merge ─────────
-    const localPasswordsMap = new Map<string, any>(localPasswords.map(p => [p.id, p]));
-    const mergedPasswordsMap = new Map<string, any>();
-
-    for (const cloudPassword of bundle.passwords) {
-      const localPassword = localPasswordsMap.get(cloudPassword.id);
-      if (!localPassword) {
-        if (previousPasswordVersions.get(cloudPassword.id) === version(cloudPassword)) continue;
-        mergedPasswordsMap.set(cloudPassword.id, cloudPassword);
-      } else {
-        const cloudTime = new Date(cloudPassword.lastModified || cloudPassword.date || 0).getTime();
-        const localTime = new Date(localPassword.lastModified || localPassword.date || 0).getTime();
-        if (cloudTime >= localTime) {
-          mergedPasswordsMap.set(cloudPassword.id, cloudPassword);
-        } else {
-          mergedPasswordsMap.set(localPassword.id, localPassword);
-        }
-      }
-    }
-
-    for (const localPassword of localPasswords) {
-      if (!mergedPasswordsMap.has(localPassword.id) && previousPasswordVersions.get(localPassword.id) !== version(localPassword)) {
-        mergedPasswordsMap.set(localPassword.id, localPassword);
-      }
-    }
-
-    const mergedPasswords = Array.from(mergedPasswordsMap.values());
-
-    // ─── Save merged data, update memory cache, and notify UI ──
-    if (JSON.stringify(await AsyncStorage.multiGet([NOTES_KEY, PASSWORDS_KEY])) !== JSON.stringify(raw)) throw new Error('Local data changed. Retry restore.');
-    await replaceAllNotesAndPasswords(mergedNotes, mergedPasswords);
-    await saveBaseline(response.checksum, bundle.notes, bundle.passwords, response.data.startsWith("cloud:v2:") ? await digest(JSON.stringify([bundle.notes, bundle.passwords])) : "");
-
+    // An explicit restore adds missing items, including ones deleted on this device.
+    const { mergeStats } = await mergeIntoLocalVault(cloud.vault, null, await readVault());
+    await rememberCloudSnapshot(cloud, baseline);
     await setLastSyncTime(new Date().toISOString());
-
-    return {
-      success: true,
-      mergeStats: {
-        totalNotes: mergedNotes.length,
-        updatedFromCloud,
-        keptLocal,
-        newFromCloud,
-      },
-    };
-  } catch (err: any) {
-    console.error('Pull from cloud failed:', err);
-    return { success: false, error: err.message };
+    return { success: true, mergeStats };
+  } catch (err) {
+    return syncFailure(err);
   }
 }
 
@@ -452,8 +602,11 @@ export async function checkCloudStatus(): Promise<SyncStatusResponse> {
     return await apiRequest<SyncStatusResponse>('/api/sync/status', {
       requireAuth: true,
     });
-  } catch {
-    return { exists: false };
+  } catch (err) {
+    return {
+      exists: false,
+      error: err instanceof Error ? err.message : 'Unable to reach sync server.',
+    };
   }
 }
 
@@ -468,8 +621,10 @@ async function removeSnapshot(): Promise<{ success: boolean; error?: string }> {
       method: 'DELETE',
       requireAuth: true,
     });
+    const scope = await accountKey();
     await setAutoSyncEnabled(false);
-    await AsyncStorage.removeItem('syncBase.' + await accountKey());
+    await AsyncStorage.removeItem('syncBase.' + scope);
+    await clearSavedDeviceCloudKey(scope);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message };
@@ -486,6 +641,7 @@ let _appStateSubscription: any = null;
  */
 async function handleAutoSync() {
   try {
+    await getVaultPassphrase();
     const [loggedIn, autoEnabled] = await Promise.all([
       isLoggedIn(),
       isAutoSyncEnabled(),
@@ -502,34 +658,28 @@ async function handleAutoSync() {
       if (elapsed < AUTO_SYNC_INTERVAL_MS) return; // Not time yet
     }
 
-    console.log('⏰ Auto-sync triggered');
+    if (syncBusy) return;
     const result = await pushToCloud();
     if (result.success) {
       console.log('✅ Auto-sync completed');
-    } else {
+    } else if (result.error !== VAULT_LOCKED_MESSAGE) {
       console.warn('⚠️ Auto-sync failed:', result.error);
     }
   } catch (err) {
-    console.warn('Auto-sync error:', err);
+    if (!(err instanceof VaultLockedError)) console.warn('Auto-sync error:', err);
   }
 }
 
 /**
- * Start listening for app state changes to trigger auto-sync.
- * Call this once on app mount.
+ * Start listening for foreground events, and check whether sync is due now.
  */
-export function startAutoSync() {
-  if (_appStateSubscription) return; // Already listening
-
-  _appStateSubscription = AppState.addEventListener('change', (state: AppStateStatus) => {
-    if (state === 'active') {
-      // App came to foreground — check if auto-sync is due
-      handleAutoSync();
-    }
-  });
-
-  // Also run an initial check
-  handleAutoSync();
+export function startAutoSync(): Promise<void> {
+  if (!_appStateSubscription) {
+    _appStateSubscription = AppState.addEventListener('change', (state: AppStateStatus) => {
+      if (state === 'active') void handleAutoSync();
+    });
+  }
+  return handleAutoSync();
 }
 
 /**

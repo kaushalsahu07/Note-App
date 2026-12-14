@@ -3,7 +3,7 @@ import { Modal, View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import Animated, { FadeIn, FadeOut, ZoomIn, ZoomOut } from 'react-native-reanimated';
 import { Colors } from '../constants/Colors';
-import { useTheme } from '../context/ThemeContext';
+import { useNotebookTheme, notebookTypography, NOTEBOOK_ACTION, NOTEBOOK_INK, NOTEBOOK_COLORS } from '../context/NotebookTheme';
 
 type ButtonConfig = { text: string; onPress?: () => void; style?: 'default' | 'cancel' | 'destructive' };
 type AlertConfig = { title: string; message?: string; buttons?: ButtonConfig[] };
@@ -17,8 +17,8 @@ export const globalAlertRef = React.createRef<CustomAlertRef>();
 
 export const CustomAlertProvider = ({ children }: { children: React.ReactNode }) => {
     const [config, setConfig] = useState<AlertConfig | null>(null);
-    const { colors } = useTheme();
-    const styles = useMemo(() => makeStyles(colors), [colors]);
+    const { colors, fontsLoaded } = useNotebookTheme();
+    const styles = useMemo(() => makeStyles(colors, fontsLoaded), [colors, fontsLoaded]);
 
     useImperativeHandle(globalAlertRef, () => ({
         alert: (title, message, buttons) => {
@@ -34,6 +34,7 @@ export const CustomAlertProvider = ({ children }: { children: React.ReactNode })
         setTimeout(() => { if (btn.onPress) btn.onPress(); }, 150);
     };
 
+    const isWarning = config?.buttons?.some(button => button.style === 'destructive');
     const stackButtons = config?.buttons && config.buttons.length > 2;
 
     return (
@@ -45,16 +46,16 @@ export const CustomAlertProvider = ({ children }: { children: React.ReactNode })
                         <Animated.View entering={ZoomIn.duration(250)} exiting={ZoomOut.duration(200)} style={styles.alertBox}>
 
                             <View style={styles.header}>
-                                <View style={styles.iconWrap}>
+                                <View style={[styles.iconWrap, { backgroundColor: isWarning ? NOTEBOOK_COLORS[2] : NOTEBOOK_COLORS[4] }]}>
                                     <Ionicons
-                                        name={config.buttons?.some(b => b.style === 'destructive') ? 'alert-circle' : 'information-circle'}
+                                        name={isWarning ? 'warning-outline' : 'information-circle-outline'}
                                         size={28}
-                                        color={config.buttons?.some(b => b.style === 'destructive') ? colors.danger : colors.accent}
+                                        color={NOTEBOOK_INK}
                                     />
                                 </View>
                             </View>
 
-                            <Text style={styles.title}>{config.title}</Text>
+                            <Text accessibilityRole="header" style={styles.title}>{config.title}</Text>
                             {config.message && <Text style={styles.message}>{config.message}</Text>}
 
                             <View style={[styles.buttonRow, stackButtons && { flexDirection: 'column' }]}>
@@ -71,6 +72,7 @@ export const CustomAlertProvider = ({ children }: { children: React.ReactNode })
                                                 !isDestructive && !isCancel && styles.btnDefault,
                                                 stackButtons ? { width: '100%', marginBottom: 8 } : { flex: 1, marginHorizontal: 4 }
                                             ]}
+                                            accessibilityRole="button"
                                             onPress={() => handlePress(btn)}
                                             activeOpacity={0.8}
                                         >
@@ -103,11 +105,12 @@ export const CustomAlert = {
 
 type ThemeColors = typeof Colors.dark;
 
-function makeStyles(colors: ThemeColors) {
+function makeStyles(colors: ThemeColors, fontsLoaded: boolean) {
+  const { bold, regular } = notebookTypography(fontsLoaded);
   return StyleSheet.create({
     overlay: {
         flex: 1,
-        backgroundColor: 'rgba(8, 12, 20, 0.7)',
+        backgroundColor: 'rgba(16, 16, 18, 0.7)',
         justifyContent: 'center',
         alignItems: 'center',
         padding: 24,
@@ -140,18 +143,16 @@ function makeStyles(colors: ThemeColors) {
         borderWidth: 1,
         borderColor: colors.border,
     },
-    emoji: {
-        fontSize: 28,
-    },
     title: {
+      ...bold,
         fontSize: 22,
-        fontWeight: '800',
         color: colors.text,
         letterSpacing: -0.5,
         marginBottom: 8,
         textAlign: 'center',
     },
     message: {
+      ...regular,
         fontSize: 15,
         color: colors.icon,
         textAlign: 'center',
@@ -171,7 +172,7 @@ function makeStyles(colors: ThemeColors) {
         justifyContent: 'center',
     },
     btnDefault: {
-        backgroundColor: colors.accent,
+        backgroundColor: NOTEBOOK_ACTION,
         shadowColor: colors.accent,
         shadowOffset: { width: 0, height: 4 },
         shadowOpacity: 0.4,
@@ -184,22 +185,22 @@ function makeStyles(colors: ThemeColors) {
         borderColor: colors.border,
     },
     btnDestructive: {
-        backgroundColor: 'rgba(239, 68, 68, 0.15)',
+        backgroundColor: NOTEBOOK_COLORS[2],
         borderWidth: 1,
         borderColor: 'rgba(239, 68, 68, 0.4)',
     },
     btnText: {
+      ...bold,
         fontSize: 15,
-        fontWeight: '700',
     },
     textDefault: {
-        color: '#fff',
+        color: NOTEBOOK_INK,
     },
     textCancel: {
         color: colors.icon,
     },
     textDestructive: {
-        color: '#EF4444',
+        color: NOTEBOOK_INK,
     },
   });
 }

@@ -7,18 +7,22 @@ import { hashPassword, verifyPassword } from '../../utils/passwordUtils';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import AccessPasswordDialog from '../../components/AccessPasswordDialog';
 import PasswordProtectionDialog from '../../components/PasswordProtectionDialog';
+import NoteLabels from '../../components/NoteLabels';
 import Animated, { useSharedValue, useAnimatedStyle, withSpring } from 'react-native-reanimated';
 import { Colors } from '../../constants/Colors';
-import { useTheme } from '../../context/ThemeContext';
+import { useNotebookTheme, notebookTypography, NOTEBOOK_ACTION, NOTEBOOK_INK } from '../../context/NotebookTheme';
 import { StatusBar } from 'expo-status-bar';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 
 export default function NoteViewScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { colors, isDark } = useTheme();
-  const styles = useMemo(() => makeStyles(colors), [colors]);
+  const { colors, isDark, fontsLoaded } = useNotebookTheme();
+  const { top, bottom } = useSafeAreaInsets();
+  const styles = useMemo(() => makeStyles(colors, fontsLoaded, top, bottom), [colors, fontsLoaded, top, bottom]);
   const [title, setTitle] = useState('');
+  const [labels, setLabels] = useState<string[]>([]);
   const contentRef = useRef('');
   const [isSaving, setIsSaving] = useState(false);
   const [originalNote, setOriginalNote] = useState<Note | null>(null);
@@ -57,6 +61,7 @@ export default function NoteViewScreen() {
       const notes = await loadAllNotes();
       const note = notes.find(n => n.id === id);
       if (note) {
+        setLabels(note.labels ?? []);
         if (note.isPasswordProtected) {
           setIsLocked(true);
           setShowPasswordDialog(true);
@@ -111,6 +116,7 @@ export default function NoteViewScreen() {
         ...originalNote!,
         title: title.trim(),
         content: contentRef.current.trim(),
+        labels,
         lastModified: new Date().toISOString(),
       };
       const success = await updateNote(updated);
@@ -234,7 +240,8 @@ export default function NoteViewScreen() {
       return;
     }
 
-    const hasChanges = title !== originalNote?.title || contentRef.current !== originalNote?.content;
+    const hasChanges = title !== originalNote?.title || contentRef.current !== originalNote?.content ||
+      JSON.stringify(labels) !== JSON.stringify(originalNote?.labels ?? []);
     if (isEditing && hasChanges) {
       Alert.alert('Discard Changes', 'Are you sure?', [
         { text: 'Keep Editing', style: 'cancel' },
@@ -287,14 +294,14 @@ export default function NoteViewScreen() {
         <View style={styles.headerRight}>
           {!isContentFocused && (
             <>
-              <TouchableOpacity style={styles.iconBtn} onPress={handleArchiveToggle} activeOpacity={0.8}>
+              <TouchableOpacity style={styles.iconBtn} accessibilityRole="button" accessibilityLabel={isArchived ? 'Restore from archive' : 'Archive note'} onPress={handleArchiveToggle} activeOpacity={0.8}>
                 <Ionicons
                   name={isArchived ? 'arrow-undo-outline' : 'archive-outline'}
                   size={18}
                   color={isArchived ? colors.accentSecondary : colors.icon}
                 />
               </TouchableOpacity>
-              <TouchableOpacity style={styles.iconBtn} onPress={handleLockPress} activeOpacity={0.8}>
+              <TouchableOpacity style={styles.iconBtn} accessibilityRole="button" accessibilityLabel={originalNote?.isPasswordProtected ? 'Note protection options' : 'Protect note'} onPress={handleLockPress} activeOpacity={0.8}>
                 <Ionicons
                   name={originalNote?.isPasswordProtected ? 'lock-closed' : 'lock-open-outline'}
                   size={18}
@@ -312,7 +319,7 @@ export default function NoteViewScreen() {
                 disabled={isSaving}
                 activeOpacity={0.9}
               >
-                <Ionicons name="checkmark" size={16} color="#fff" />
+                <Ionicons name="checkmark" size={16} color={NOTEBOOK_INK} />
                 <Text style={styles.saveBtnText}>{isSaving ? 'Saving…' : 'Save'}</Text>
               </TouchableOpacity>
             </Animated.View>
@@ -335,6 +342,7 @@ export default function NoteViewScreen() {
         >
           <TextInput
             style={styles.titleInput}
+            accessibilityLabel="Note title"
             value={title}
             onChangeText={setTitle}
             placeholder="Title..."
@@ -357,6 +365,8 @@ export default function NoteViewScreen() {
               </>
             )}
           </View>
+
+          <NoteLabels labels={labels} onChange={isEditing ? setLabels : undefined} />
 
           <View style={styles.divider} />
 
@@ -402,55 +412,56 @@ export default function NoteViewScreen() {
 
 type ThemeColors = typeof Colors.dark;
 
-function makeStyles(colors: ThemeColors) {
+function makeStyles(colors: ThemeColors, fontsLoaded: boolean, top: number, bottom: number) {
+  const { bold, regular } = notebookTypography(fontsLoaded);
   return StyleSheet.create({
-    container: { flex: 1, backgroundColor: colors.background },
+    container: { flex: 1, backgroundColor: colors.background, paddingBottom: bottom },
     header: {
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'center',
       paddingHorizontal: 20,
-      paddingTop: 60,
+      paddingTop: top + 12,
       paddingBottom: 12,
       borderBottomWidth: 1,
       borderBottomColor: colors.border,
     },
     backBtn: {
       flexDirection: 'row', alignItems: 'center', gap: 4,
-      paddingVertical: 6, paddingHorizontal: 4,
+      minHeight: 44, paddingVertical: 6, paddingHorizontal: 4,
     },
-    backText: { color: colors.icon, fontSize: 16, fontWeight: '500' },
+    backText: { color: colors.icon, fontSize: 16, ...regular },
     headerRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
     iconBtn: {
-      width: 38, height: 38, borderRadius: 19,
+      width: 44, height: 44, borderRadius: 16,
       backgroundColor: colors.surfaceSolid,
       borderWidth: 1, borderColor: colors.border,
       justifyContent: 'center', alignItems: 'center',
     },
     saveBtn: {
       flexDirection: 'row', alignItems: 'center', gap: 6,
-      backgroundColor: colors.accent,
+      backgroundColor: NOTEBOOK_ACTION,
       paddingVertical: 9, paddingHorizontal: 16,
       borderRadius: 20,
     },
-    saveBtnText: { color: '#fff', fontSize: 14, fontWeight: '700' },
+    saveBtnText: { color: NOTEBOOK_INK, fontSize: 14, ...bold },
     editBtn: {
       flexDirection: 'row', alignItems: 'center', gap: 6,
       backgroundColor: colors.glassLight,
       paddingVertical: 9, paddingHorizontal: 16,
       borderRadius: 20, borderWidth: 1, borderColor: colors.border,
     },
-    editBtnText: { color: colors.accent, fontSize: 14, fontWeight: '600' },
+    editBtnText: { color: colors.accent, fontSize: 14, ...bold },
     titleInput: {
-      fontSize: 30, fontWeight: '800', color: colors.text,
+      fontSize: 34, ...bold, color: colors.text,
       paddingHorizontal: 22, paddingTop: 24, paddingBottom: 8,
-      letterSpacing: -0.8,
+      letterSpacing: -1.2,
     },
     metaRow: {
       flexDirection: 'row', alignItems: 'center', gap: 6,
       paddingHorizontal: 22, paddingBottom: 16,
     },
-    metaText: { fontSize: 12, color: colors.icon, fontWeight: '500' },
+    metaText: { fontSize: 12, color: colors.icon, ...regular },
     metaDot: {
       width: 3, height: 3, borderRadius: 2,
       backgroundColor: colors.icon, opacity: 0.4, marginHorizontal: 2,
@@ -463,12 +474,13 @@ function makeStyles(colors: ThemeColors) {
       flex: 1,
       fontSize: 17, color: colors.text,
       paddingHorizontal: 22, paddingTop: 16, paddingBottom: 40,
-      lineHeight: 28, fontWeight: '400',
+      lineHeight: 28, ...regular,
     },
     contentInputView: {
       fontSize: 17, color: colors.text,
-      paddingHorizontal: 22, paddingTop: 4, paddingBottom: 40,
-      lineHeight: 28, minHeight: 300, fontWeight: '400',
+      padding: 16, marginHorizontal: 20, marginTop: 10,
+      backgroundColor: colors.surfaceSolid, borderWidth: 1, borderColor: colors.border, borderRadius: 20,
+      lineHeight: 28, minHeight: 300, ...regular,
     },
     scroll: { flex: 1 },
     // Locked screen
@@ -482,14 +494,14 @@ function makeStyles(colors: ThemeColors) {
       borderWidth: 1, borderColor: colors.border,
       justifyContent: 'center', alignItems: 'center', marginBottom: 8,
     },
-    lockedTitle: { fontSize: 24, fontWeight: '700', color: colors.text, letterSpacing: -0.5 },
-    lockedSub: { fontSize: 15, color: colors.icon, textAlign: 'center' },
+    lockedTitle: { fontSize: 24, ...bold, color: colors.text, letterSpacing: -0.5 },
+    lockedSub: { ...regular, fontSize: 15, color: colors.icon, textAlign: 'center' },
     backFromLock: {
       flexDirection: 'row', alignItems: 'center', gap: 8,
       marginTop: 24, paddingVertical: 12, paddingHorizontal: 24,
       backgroundColor: colors.surfaceSolid,
       borderRadius: 20, borderWidth: 1, borderColor: colors.border,
     },
-    backFromLockText: { color: colors.icon, fontSize: 15, fontWeight: '600' },
+    backFromLockText: { color: colors.icon, fontSize: 15, ...bold },
   });
 }

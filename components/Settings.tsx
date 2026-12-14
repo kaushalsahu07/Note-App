@@ -14,14 +14,17 @@ import ExportFormatDialog from './ExportFormatDialog';
 import CloudSyncDialog from './CloudSyncDialog';
 import { Colors } from '../constants/Colors';
 import { useTheme } from '../context/ThemeContext';
+import {
+  NOTEBOOK_COLORS, NOTEBOOK_INK, notebookTypography, useNotebookTheme,
+} from '../context/NotebookTheme';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { isLoggedIn, getLastSyncTime, isAutoSyncEnabled } from '../utils/syncConfig';
 import { getNextSyncInfo } from '../utils/cloudSync';
 
 interface SettingRowProps {
-  icon: string;
-  iconColor: string;
+  icon: React.ComponentProps<typeof Ionicons>['name'];
+  tileColor: string;
   label: string;
   description?: string;
   onPress: () => void;
@@ -29,11 +32,11 @@ interface SettingRowProps {
   colors: typeof Colors.dark;
 }
 
-function SettingRow({ icon, iconColor, label, description, onPress, colors, styles }: SettingRowProps) {
+function SettingRow({ icon, tileColor, label, description, onPress, colors, styles }: SettingRowProps) {
   return (
-    <TouchableOpacity style={styles.settingRow} onPress={onPress} activeOpacity={0.75}>
-      <View style={[styles.rowIcon, { backgroundColor: `${iconColor}18` }]}>
-        <Ionicons name={icon as any} size={20} color={iconColor} />
+    <TouchableOpacity style={styles.settingRow} accessibilityRole="button" onPress={onPress} activeOpacity={0.75}>
+      <View style={[styles.rowIcon, { backgroundColor: tileColor }]}>
+        <Ionicons name={icon} size={19} color={NOTEBOOK_INK} />
       </View>
       <View style={styles.rowContent}>
         <Text style={styles.rowLabel}>{label}</Text>
@@ -45,10 +48,11 @@ function SettingRow({ icon, iconColor, label, description, onPress, colors, styl
 }
 
 export default function Settings({ onClose }: { onClose: () => void }) {
-  const { colors, isDark, toggleTheme } = useTheme();
+  const { toggleTheme } = useTheme();
+  const { colors, isDark, fontsLoaded } = useNotebookTheme();
   const insets = useSafeAreaInsets();
   const topInset = Platform.OS === 'ios' ? 8 : Math.max(insets.top, 12);
-  const styles = useMemo(() => makeStyles(colors, topInset), [colors, topInset]);
+  const styles = useMemo(() => makeStyles(colors, fontsLoaded, topInset, insets.bottom), [colors, fontsLoaded, topInset, insets.bottom]);
 
   // E2EE state
   const [e2eeEnabled, setE2eeEnabled] = useState(false);
@@ -103,12 +107,16 @@ export default function Settings({ onClose }: { onClose: () => void }) {
           } else {
             setAutoSyncText('Auto-sync enabled');
           }
+        } else {
+          setAutoSyncText('');
         }
       } else {
         setSyncStatusText('Not set up');
+        setAutoSyncText('');
       }
     } catch {
       setSyncStatusText('Not set up');
+      setAutoSyncText('');
     }
   };
 
@@ -226,24 +234,24 @@ export default function Settings({ onClose }: { onClose: () => void }) {
 
       {/* Header */}
       <View style={styles.header}>
-        <Text style={styles.title}>Settings</Text>
-        <TouchableOpacity style={styles.closeBtn} onPress={onClose} activeOpacity={0.8}>
+        <Text accessibilityRole="header" style={styles.title}>Settings</Text>
+        <TouchableOpacity style={styles.closeBtn} accessibilityRole="button" accessibilityLabel="Close settings" onPress={onClose} activeOpacity={0.8}>
           <Ionicons name="close" size={20} color={colors.icon} />
         </TouchableOpacity>
       </View>
 
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scroll}>
+      <ScrollView style={styles.scroller} showsVerticalScrollIndicator={false} contentContainerStyle={styles.scroll}>
 
         {/* Appearance section */}
-        <Text style={styles.sectionLabel}>Appearance</Text>
+        <Text accessibilityRole="header" style={styles.sectionLabel}>Appearance</Text>
         <View style={styles.card}>
-          <TouchableOpacity style={styles.themeRow} onPress={toggleTheme} activeOpacity={0.8}>
-            <View style={[styles.rowIcon, { backgroundColor: isDark ? `${colors.warning}18` : `${colors.accent}12` }]}>
-              <Ionicons name={isDark ? 'sunny' : 'moon'} size={20} color={isDark ? colors.warning : colors.accent} />
+          <TouchableOpacity style={styles.settingRow} accessibilityRole="switch" accessibilityState={{ checked: isDark }} accessibilityLabel="Dark mode" onPress={toggleTheme} activeOpacity={0.8}>
+            <View style={[styles.rowIcon, { backgroundColor: NOTEBOOK_COLORS[3] }]}>
+              <Ionicons name={isDark ? 'moon-outline' : 'sunny-outline'} size={19} color={NOTEBOOK_INK} />
             </View>
             <View style={styles.rowContent}>
               <Text style={styles.rowLabel}>{isDark ? 'Dark Mode' : 'Light Mode'}</Text>
-              <Text style={styles.rowDesc}>Tap to switch to {isDark ? 'light' : 'dark'} mode</Text>
+              <Text style={styles.rowDesc}>Switch to {isDark ? 'light' : 'dark'} mode</Text>
             </View>
             <View style={[styles.themeToggle, isDark && styles.themeToggleDark]}>
               <View style={[styles.themeToggleKnob, isDark && styles.themeToggleKnobDark]} />
@@ -252,22 +260,34 @@ export default function Settings({ onClose }: { onClose: () => void }) {
         </View>
 
         {/* Security section */}
-        <Text style={styles.sectionLabel}>Security</Text>
-        <PasswordManager />
+        <Text accessibilityRole="header" style={styles.sectionLabel}>Security</Text>
+        <View style={styles.card}>
+          <PasswordManager renderTrigger={(open, biometricEnabled) => (
+            <SettingRow
+              icon="key-outline"
+              tileColor={NOTEBOOK_COLORS[0]}
+              label="Password Manager"
+              description={biometricEnabled ? 'Biometric lock enabled' : 'Manage saved passwords'}
+              onPress={open}
+              colors={colors}
+              styles={styles}
+            />
+          )} />
+        </View>
 
         {/* E2EE section */}
-        <Text style={styles.sectionLabel}>Encryption</Text>
+        <Text accessibilityRole="header" style={styles.sectionLabel}>Encryption</Text>
         <View style={styles.card}>
           {/* Status indicator */}
           <View style={styles.e2eeStatusRow}>
             <View style={[
-              styles.e2eeStatusIcon,
-              { backgroundColor: e2eeEnabled ? `${colors.success}18` : `${colors.danger}15` }
+              styles.rowIcon,
+              { backgroundColor: e2eeEnabled ? NOTEBOOK_COLORS[1] : NOTEBOOK_COLORS[2] }
             ]}>
               <Ionicons
                 name={e2eeEnabled ? 'shield-checkmark' : 'shield-outline'}
                 size={20}
-                color={e2eeEnabled ? colors.success : colors.icon}
+                color={NOTEBOOK_INK}
               />
             </View>
             <View style={styles.rowContent}>
@@ -278,11 +298,11 @@ export default function Settings({ onClose }: { onClose: () => void }) {
             </View>
             <View style={[
               styles.e2eeStatusBadge,
-              { backgroundColor: e2eeEnabled ? `${colors.success}18` : `${colors.danger}15` }
+              { backgroundColor: e2eeEnabled ? NOTEBOOK_COLORS[1] : NOTEBOOK_COLORS[2] }
             ]}>
               <Text style={[
                 styles.e2eeStatusBadgeText,
-                { color: e2eeEnabled ? colors.success : colors.danger }
+                { color: NOTEBOOK_INK }
               ]}>
                 {e2eeEnabled ? 'ON' : 'OFF'}
               </Text>
@@ -296,7 +316,7 @@ export default function Settings({ onClose }: { onClose: () => void }) {
             <>
               <SettingRow
                 icon="key-outline"
-                iconColor={colors.warning}
+                tileColor={NOTEBOOK_COLORS[3]}
                 label="Change Passphrase"
                 description="Update your master passphrase"
                 onPress={handleChangePassphrase}
@@ -305,7 +325,7 @@ export default function Settings({ onClose }: { onClose: () => void }) {
               <View style={styles.separator} />
               <SettingRow
                 icon="shield-outline"
-                iconColor={colors.danger}
+                tileColor={NOTEBOOK_COLORS[2]}
                 label="Disable E2EE"
                 description="Decrypt and remove encryption"
                 onPress={handleDisableE2EE}
@@ -315,7 +335,7 @@ export default function Settings({ onClose }: { onClose: () => void }) {
           ) : (
             <SettingRow
               icon="shield-checkmark"
-              iconColor={colors.success}
+              tileColor={NOTEBOOK_COLORS[1]}
               label="Enable E2EE"
               description="Encrypt all notes & passwords"
               onPress={handleEnableE2EE}
@@ -325,11 +345,11 @@ export default function Settings({ onClose }: { onClose: () => void }) {
         </View>
 
         {/* Cloud Sync section */}
-        <Text style={styles.sectionLabel}>Cloud sync</Text>
+        <Text accessibilityRole="header" style={styles.sectionLabel}>Cloud sync</Text>
         <View style={styles.card}>
           <SettingRow
             icon="cloud-outline"
-            iconColor={colors.accent}
+            tileColor={NOTEBOOK_COLORS[4]}
             label="Cloud Sync"
             description={syncLoggedIn ? syncStatusText : 'Sign in to sync your data'}
             onPress={() => setCloudSyncDialogVisible(true)}
@@ -339,15 +359,15 @@ export default function Settings({ onClose }: { onClose: () => void }) {
             <>
               <View style={styles.separator} />
               <View style={styles.autoSyncInfo}>
-                <View style={[styles.rowIcon, { backgroundColor: `${colors.success}18` }]}>
-                  <Ionicons name="sync-circle" size={20} color={colors.success} />
+                <View style={[styles.rowIcon, { backgroundColor: NOTEBOOK_COLORS[1] }]}>
+                  <Ionicons name="sync-outline" size={19} color={NOTEBOOK_INK} />
                 </View>
                 <View style={styles.rowContent}>
                   <Text style={styles.rowLabel}>Auto-Sync</Text>
                   <Text style={styles.rowDesc}>{autoSyncText}</Text>
                 </View>
-                <View style={[styles.e2eeStatusBadge, { backgroundColor: `${colors.success}18` }]}>
-                  <Text style={[styles.e2eeStatusBadgeText, { color: colors.success }]}>ON</Text>
+                <View style={[styles.e2eeStatusBadge, { backgroundColor: NOTEBOOK_COLORS[1] }]}>
+                  <Text style={[styles.e2eeStatusBadgeText, { color: NOTEBOOK_INK }]}>ON</Text>
                 </View>
               </View>
             </>
@@ -355,11 +375,11 @@ export default function Settings({ onClose }: { onClose: () => void }) {
         </View>
 
         {/* Backup section */}
-        <Text style={styles.sectionLabel}>Backup & restore</Text>
+        <Text accessibilityRole="header" style={styles.sectionLabel}>Backup & restore</Text>
         <View style={styles.card}>
           <SettingRow
             icon="cloud-upload-outline"
-            iconColor={colors.accent}
+            tileColor={NOTEBOOK_COLORS[4]}
             label="Create Backup"
             description={e2eeEnabled ? 'Export notes (choose format)' : 'Export your notes to a file'}
             onPress={handleBackup}
@@ -368,7 +388,7 @@ export default function Settings({ onClose }: { onClose: () => void }) {
           <View style={styles.separator} />
           <SettingRow
             icon="cloud-download-outline"
-            iconColor={colors.accentSecondary}
+            tileColor={NOTEBOOK_COLORS[5]}
             label="Restore Data"
             description="Import notes from a backup file"
             onPress={handleRestore}
@@ -377,10 +397,10 @@ export default function Settings({ onClose }: { onClose: () => void }) {
         </View>
 
         {/* About section */}
-        <Text style={styles.sectionLabel}>About</Text>
+        <Text accessibilityRole="header" style={styles.sectionLabel}>About</Text>
         <View style={styles.aboutCard}>
           <View style={styles.appIconWrap}>
-            <Ionicons name="journal" size={32} color={colors.accent} />
+            <Ionicons name="journal-outline" size={24} color={NOTEBOOK_INK} />
           </View>
           <View style={styles.aboutContent}>
             <Text style={styles.appName}>Note App</Text>
@@ -428,7 +448,8 @@ export default function Settings({ onClose }: { onClose: () => void }) {
 
 type ThemeColors = typeof Colors.dark;
 
-function makeStyles(colors: ThemeColors, topInset: number = 0) {
+function makeStyles(colors: ThemeColors, fontsLoaded: boolean, topInset: number, bottomInset: number) {
+  const { bold, regular } = notebookTypography(fontsLoaded);
   return StyleSheet.create({
     container: { flex: 1, backgroundColor: colors.background, paddingTop: topInset },
     handleBar: {
@@ -441,31 +462,38 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'center',
-      paddingHorizontal: 20,
-      paddingTop: 6,
+      paddingHorizontal: 22,
+      paddingTop: 8,
+      width: '100%',
+      maxWidth: 760,
+      alignSelf: 'center',
       paddingBottom: 16,
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: colors.border,
     },
     title: {
-      fontSize: 22, fontWeight: '700',
-      color: colors.text, letterSpacing: -0.3,
+      ...bold, fontSize: 42,
+      color: colors.text, letterSpacing: -1.9,
     },
     closeBtn: {
-      width: 36, height: 36, borderRadius: 18,
+      width: 44, height: 44, borderRadius: 15,
       backgroundColor: colors.surfaceSolid,
       borderWidth: 1, borderColor: colors.border,
       justifyContent: 'center', alignItems: 'center',
     },
-    scroll: { paddingHorizontal: 20, paddingTop: 4, paddingBottom: 60 },
+    scroller: { flex: 1 },
+    scroll: {
+      width: '100%', maxWidth: 760, alignSelf: 'center',
+      paddingHorizontal: 22, paddingTop: 4, paddingBottom: bottomInset + 24,
+    },
     sectionLabel: {
-      fontSize: 13, fontWeight: '600',
-      color: colors.icon,
+      ...bold, fontSize: 17,
+      letterSpacing: -0.35, color: colors.text,
       marginTop: 20, marginBottom: 8,
     },
     card: {
       backgroundColor: colors.surfaceSolid,
-      borderRadius: 16,
+      borderRadius: 22,
       borderWidth: 1,
       borderColor: colors.border,
       overflow: 'hidden',
@@ -477,20 +505,13 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
       paddingHorizontal: 16,
       gap: 12,
     },
-    themeRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      paddingVertical: 14,
-      paddingHorizontal: 16,
-      gap: 12,
-    },
     rowIcon: {
       width: 40, height: 40, borderRadius: 12,
       justifyContent: 'center', alignItems: 'center',
     },
     rowContent: { flex: 1, flexShrink: 1 },
-    rowLabel: { fontSize: 15, fontWeight: '600', color: colors.text, letterSpacing: -0.2 },
-    rowDesc: { fontSize: 13, color: colors.icon, marginTop: 2, lineHeight: 18 },
+    rowLabel: { ...bold, fontSize: 15, color: colors.text, letterSpacing: -0.2 },
+    rowDesc: { ...regular, fontSize: 13, color: colors.icon, marginTop: 2, lineHeight: 18 },
     autoSyncInfo: {
       flexDirection: 'row' as const,
       alignItems: 'center' as const,
@@ -518,7 +539,7 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
       alignSelf: 'flex-start',
     },
     themeToggleKnobDark: {
-      backgroundColor: '#fff',
+      backgroundColor: NOTEBOOK_INK,
       alignSelf: 'flex-end',
     },
     // E2EE status row
@@ -529,10 +550,6 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
       paddingHorizontal: 16,
       gap: 12,
     },
-    e2eeStatusIcon: {
-      width: 40, height: 40, borderRadius: 12,
-      justifyContent: 'center', alignItems: 'center',
-    },
     e2eeStatusBadge: {
       paddingHorizontal: 10,
       paddingVertical: 4,
@@ -541,11 +558,11 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
     },
     e2eeStatusBadgeText: {
       fontSize: 11,
-      fontWeight: '700',
+      ...bold,
     },
     aboutCard: {
       backgroundColor: colors.surfaceSolid,
-      borderRadius: 16, borderWidth: 1, borderColor: colors.border,
+      borderRadius: 22, borderWidth: 1, borderColor: colors.border,
       padding: 16, flexDirection: 'row', alignItems: 'center', gap: 14,
     },
     aboutContent: {
@@ -554,11 +571,11 @@ function makeStyles(colors: ThemeColors, topInset: number = 0) {
     },
     appIconWrap: {
       width: 50, height: 50, borderRadius: 14,
-      backgroundColor: colors.glassLight,
+      backgroundColor: NOTEBOOK_COLORS[5],
       borderWidth: 1, borderColor: colors.border,
       justifyContent: 'center', alignItems: 'center',
     },
-    appName: { fontSize: 17, fontWeight: '700', color: colors.text, letterSpacing: -0.3 },
-    appVersion: { fontSize: 13, color: colors.icon, marginTop: 2 },
+    appName: { ...bold, fontSize: 17, color: colors.text, letterSpacing: -0.3 },
+    appVersion: { ...regular, fontSize: 13, color: colors.icon, marginTop: 2 },
   });
 }

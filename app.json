@@ -31,7 +31,8 @@
       "expo-router",
       "expo-secure-store",
       "expo-font",
-      "expo-sharing"
+      "expo-sharing",
+      "react-native-quick-crypto"
     ],
     "scheme": "my-notes-app",
     "extra": {
@@ -42,7 +43,7 @@
         }
       },
       "eas": {
-        "projectId": "a0dfd742-2f57-42be-85fe-641cd4087546"
+        "projectId": "Your Project ID"
       }
     }
   }

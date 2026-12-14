@@ -48,8 +48,8 @@ function OptionItem({ option, delay, onPress, styles }: { option: OptionConfig; 
                 <Pressable
                     style={[styles.optionCard, { backgroundColor: option.bg }]}
                     accessibilityRole="button"
-                    onPressIn={() => { scale.value = withSpring(0.97, { damping: 15 }); }}
-                    onPressOut={() => { scale.value = withSpring(1, { damping: 12 }); }}
+                    onPressIn={() => { scale.set(withSpring(0.97, { damping: 15 })); }}
+                    onPressOut={() => { scale.set(withSpring(1, { damping: 12 })); }}
                     onPress={onPress}
                 >
                     {/* Icon */}

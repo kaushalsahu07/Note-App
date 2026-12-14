@@ -268,8 +268,8 @@ export default function E2EESetupDialog({
           <View style={styles.btnRow}>
             {onClose && (
               <TouchableOpacity style={styles.cancelBtn} onPress={handleClose} disabled={isLoading}>
-              <Text style={styles.cancelBtnText}>Cancel</Text>
-            </TouchableOpacity>
+                <Text style={styles.cancelBtnText}>Cancel</Text>
+              </TouchableOpacity>
             )}
             <TouchableOpacity
               style={[

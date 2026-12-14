@@ -1,12 +1,10 @@
 import { CustomAlert as Alert } from '../components/CustomAlert';
-import React, { useMemo } from 'react';
+import React, { useMemo, useState, useEffect, useCallback } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, BackHandler } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
-import { useState, useEffect, useCallback } from 'react';
 import NotebookGrid from '../components/NotebookGrid';
-import { matchesNoteSearch } from '../utils/storage';
 import SearchBar from '../components/SearchBar';
-import { loadArchivedNotes, unarchiveNotes, deleteNotes, Note, updateNote } from '../utils/storage';
+import { matchesNoteSearch, loadArchivedNotes, unarchiveNotes, deleteNotes, Note, updateNote } from '../utils/storage';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import Animated, {
   FadeInDown, FadeInUp, FadeOutDown,
@@ -44,14 +42,14 @@ export default function ArchiveScreen() {
     return () => sub.remove();
   }, [isSelectionMode]);
 
-  const loadArchive = async () => {
+  async function loadArchive() {
     try {
       const archived = await loadArchivedNotes();
       setNotes(archived);
-    } catch (e) {
+    } catch {
       Alert.alert('Error', 'Failed to load archived notes');
     }
-  };
+  }
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -59,10 +57,10 @@ export default function ArchiveScreen() {
     finally { setRefreshing(false); }
   }, []);
 
-  const clearSelection = () => {
+  function clearSelection() {
     setSelectedIds([]);
     setIsSelectionMode(false);
-  };
+  }
 
   const handleLongPress = useCallback((id: string) => {
     setIsSelectionMode(true);

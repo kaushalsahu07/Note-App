@@ -64,33 +64,6 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
   const [serverTestResult, setServerTestResult] = useState<{ success: boolean; message: string } | null>(null);
 
   // ─── Init ────────────────────────────────────────────────────────
-  useEffect(() => {
-    if (visible) {
-      checkLoginState();
-    } else {
-      setPassword('');
-      setConfirmPassword('');
-      setError('');
-      setSyncBanner(null);
-      setCloudStatusError(null);
-    }
-  }, [visible]);
-
-  const checkLoginState = async () => {
-    const currentUrl = await getSyncApiUrl();
-    setServerUrl(currentUrl);
-    const loggedIn = await checkIsLoggedIn();
-    if (loggedIn) {
-      setViewMode('dashboard');
-      loadDashboardData();
-    } else {
-      setViewMode('auth');
-      setAuthMode('login');
-      const savedEmail = await getSyncEmail();
-      if (savedEmail) setEmail((prev) => prev || savedEmail);
-    }
-  };
-
   const handleTestServer = async () => {
     if (!serverUrl.trim()) return;
     setIsTestingServer(true);
@@ -115,7 +88,7 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
     setServerTestResult(null);
   };
 
-  const loadDashboardData = async () => {
+  const loadDashboardData = React.useCallback(async () => {
     try {
       setServerUrl(await getSyncApiUrl());
       const [loggedIn, emailVal, lastSync, autoEnabled, status, nextSyncInfo] = await Promise.all([
@@ -143,7 +116,35 @@ export default function CloudSyncDialog({ visible, onClose }: CloudSyncDialogPro
     } catch (err) {
       console.error('Failed to load dashboard data:', err);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    const checkLoginState = async () => {
+      const currentUrl = await getSyncApiUrl();
+      setServerUrl(currentUrl);
+      const loggedIn = await checkIsLoggedIn();
+      if (loggedIn) {
+        setViewMode('dashboard');
+        loadDashboardData();
+      } else {
+        setViewMode('auth');
+        setAuthMode('login');
+        const savedEmail = await getSyncEmail();
+        if (savedEmail) setEmail((prev) => prev || savedEmail);
+      }
+    };
+    if (visible) {
+      checkLoginState();
+    } else {
+      // Clear sensitive form data when the modal closes.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setPassword('');
+      setConfirmPassword('');
+      setError('');
+      setSyncBanner(null);
+      setCloudStatusError(null);
+    }
+  }, [visible, loadDashboardData]);
 
   // ─── Auth Handlers ───────────────────────────────────────────────
 

@@ -43,12 +43,12 @@ export default function SearchBar({ value, onChangeText, placeholder = 'Search n
 
   const handleFocus = () => {
     setIsFocused(true);
-    focusAnim.value = withTiming(1, { duration: 250 });
+    focusAnim.set(withTiming(1, { duration: 250 }));
   };
 
   const handleBlur = () => {
     setIsFocused(false);
-    focusAnim.value = withTiming(0, { duration: 250 });
+    focusAnim.set(withTiming(0, { duration: 250 }));
   };
 
   return (

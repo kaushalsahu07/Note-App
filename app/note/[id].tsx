@@ -24,6 +24,7 @@ export default function NoteViewScreen() {
   const [title, setTitle] = useState('');
   const [labels, setLabels] = useState<string[]>([]);
   const contentRef = useRef('');
+  const [initialContent, setInitialContent] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [originalNote, setOriginalNote] = useState<Note | null>(null);
   const [showPasswordDialog, setShowPasswordDialog] = useState(false);
@@ -42,12 +43,38 @@ export default function NoteViewScreen() {
 
   const handleContentFocus = useCallback(() => {
     setIsEditing(true);
+    setInitialContent(contentRef.current);
     setIsContentFocused(true);
   }, []);
 
   useEffect(() => {
-    if (id) loadNoteData();
-  }, [id]);
+    async function loadNoteData() {
+      try {
+        const notes = await loadAllNotes();
+        const note = notes.find(n => n.id === id);
+        if (note) {
+          setLabels(note.labels ?? []);
+          if (note.isPasswordProtected) {
+            setIsLocked(true);
+            setShowPasswordDialog(true);
+            setOriginalNote(note);
+          } else {
+            setTitle(note.title);
+            contentRef.current = note.content;
+            setInitialContent(contentRef.current);
+            setOriginalNote(note);
+          }
+        } else {
+          Alert.alert('Error', 'Note not found');
+          router.back();
+        }
+      } catch {
+        Alert.alert('Error', 'Failed to load note');
+        router.back();
+      }
+    }
+    if (id) void loadNoteData();
+  }, [id, router]);
 
   useEffect(() => {
     if (isContentFocused) {
@@ -56,31 +83,6 @@ export default function NoteViewScreen() {
     }
   }, [isContentFocused]);
 
-  const loadNoteData = async () => {
-    try {
-      const notes = await loadAllNotes();
-      const note = notes.find(n => n.id === id);
-      if (note) {
-        setLabels(note.labels ?? []);
-        if (note.isPasswordProtected) {
-          setIsLocked(true);
-          setShowPasswordDialog(true);
-          setOriginalNote(note);
-        } else {
-          setTitle(note.title);
-          contentRef.current = note.content;
-          setOriginalNote(note);
-        }
-      } else {
-        Alert.alert('Error', 'Note not found');
-        router.back();
-      }
-    } catch {
-      Alert.alert('Error', 'Failed to load note');
-      router.back();
-    }
-  };
-
   const handleVerifyPassword = async (password: string) => {
     const isValid = await verifyPassword(password, originalNote?.password);
     if (isValid) {
@@ -88,6 +90,7 @@ export default function NoteViewScreen() {
       setShowPasswordDialog(false);
       setTitle(originalNote?.title || '');
       contentRef.current = originalNote?.content || '';
+      setInitialContent(contentRef.current);
     } else {
       Alert.alert('Wrong Password', 'Please try again.');
     }
@@ -108,8 +111,8 @@ export default function NoteViewScreen() {
       return;
     }
 
-    btnScale.value = withSpring(0.93);
-    setTimeout(() => { btnScale.value = withSpring(1); }, 150);
+    btnScale.set(withSpring(0.93));
+    setTimeout(() => { btnScale.set(withSpring(1)); }, 150);
     setIsSaving(true);
     try {
       const updated: Note = {
@@ -122,6 +125,9 @@ export default function NoteViewScreen() {
       const success = await updateNote(updated);
       if (success) {
         setIsEditing(false);
+        setTitle(updated.title);
+        setInitialContent(updated.content);
+        contentRef.current = updated.content;
         setIsContentFocused(false);
         setOriginalNote(updated);
         Keyboard.dismiss();
@@ -236,6 +242,7 @@ export default function NoteViewScreen() {
     // If content is focused, just unfocus and show title/meta again
     if (isContentFocused) {
       Keyboard.dismiss();
+      setInitialContent(contentRef.current);
       setIsContentFocused(false);
       return;
     }
@@ -372,7 +379,7 @@ export default function NoteViewScreen() {
 
           <TextInput
             style={styles.contentInputView}
-            defaultValue={contentRef.current}
+            defaultValue={initialContent}
             onChangeText={handleContentChange}
             placeholder="Your note content..."
             placeholderTextColor={colors.icon}
@@ -390,7 +397,7 @@ export default function NoteViewScreen() {
         <TextInput
           ref={contentInputRef}
           style={styles.contentInput}
-          defaultValue={contentRef.current}
+          defaultValue={initialContent}
           onChangeText={handleContentChange}
           placeholder="Your note content..."
           placeholderTextColor={colors.icon}

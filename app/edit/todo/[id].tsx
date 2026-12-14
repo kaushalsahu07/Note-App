@@ -29,34 +29,33 @@ export default function EditTodoScreen() {
 
 
   useEffect(() => {
-    if (id) loadTodoData();
-  }, [id]);
-
-  const loadTodoData = async () => {
-    try {
-      const notes = await loadAllNotes();
-      const todo = notes.find(n => n.id === id);
-      if (todo && todo.tasks) {
-        setTitle(todo.title);
-        setTasks(todo.tasks);
-        setLabels(todo.labels ?? []);
-        setOriginalNote(todo);
-      } else {
-        Alert.alert('Error', 'Todo not found');
+    async function loadTodoData() {
+      try {
+        const notes = await loadAllNotes();
+        const todo = notes.find(n => n.id === id);
+        if (todo && todo.tasks) {
+          setTitle(todo.title);
+          setTasks(todo.tasks);
+          setLabels(todo.labels ?? []);
+          setOriginalNote(todo);
+        } else {
+          Alert.alert('Error', 'Todo not found');
+          router.back();
+        }
+      } catch {
+        Alert.alert('Error', 'Failed to load todo');
         router.back();
       }
-    } catch {
-      Alert.alert('Error', 'Failed to load todo');
-      router.back();
     }
-  };
+    if (id) void loadTodoData();
+  }, [id, router]);
 
   const canSave = title.trim().length > 0;
 
   const handleSave = async () => {
     if (isSaving || !canSave) return;
-    btnScale.value = withSpring(0.93);
-    setTimeout(() => { btnScale.value = withSpring(1); }, 150);
+    btnScale.set(withSpring(0.93));
+    setTimeout(() => { btnScale.set(withSpring(1)); }, 150);
     setIsSaving(true);
     try {
       const updatedTodo: Note = {

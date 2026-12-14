@@ -1,8 +1,7 @@
-import { generateId } from '../utils/storage';
 import React, { useState, useMemo } from 'react';
 import { View, Text, TextInput, TouchableOpacity, FlatList, StyleSheet } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { TodoItem } from '../utils/storage';
+import { generateId, TodoItem } from '../utils/storage';
 import { Colors } from '../constants/Colors';
 import { notebookTypography, NOTEBOOK_ACTION, NOTEBOOK_INK } from '../context/NotebookTheme';
 

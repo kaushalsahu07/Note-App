@@ -26,7 +26,7 @@ export default function SplashScreen({ isReady, onAnimationComplete }: SplashScr
   useEffect(() => {
     scale.value = withSpring(1, { damping: 14, stiffness: 100 });
     contentOpacity.value = withTiming(1, { duration: 400 });
-  }, []);
+  }, [scale, contentOpacity]);
 
   useEffect(() => {
     if (isReady) {
@@ -40,7 +40,7 @@ export default function SplashScreen({ isReady, onAnimationComplete }: SplashScr
         }
       );
     }
-  }, [isReady]);
+  }, [isReady, opacity, onAnimationComplete]);
 
   const containerAnimStyle = useAnimatedStyle(() => ({
     opacity: opacity.value,

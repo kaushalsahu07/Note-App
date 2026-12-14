@@ -1,13 +1,12 @@
 import { CustomAlert as Alert } from '../components/CustomAlert';
-import React, { useMemo, useRef } from 'react';
+import React, { useMemo, useRef, useState, useEffect, useCallback } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Modal, TextInput, BackHandler, KeyboardAvoidingView, ScrollView, Keyboard } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
-import { useState, useEffect, useCallback } from 'react';
 import SearchBar from '../components/SearchBar';
 import NotebookGrid from '../components/NotebookGrid';
 import { LabelDialog } from '../components/NoteLabels';
 import {
-  matchesNoteSearch, loadNotes, togglePinNotes, Note, deleteNotes, updateNote, setNotesChangeListener,
+  matchesNoteSearch, loadNotes, togglePinNotes, Note, deleteNotes, updateNote, setNotesChangeListener, removeNotesChangeListener,
   archiveNotes, loadNoteLabelCatalog, noteLabelKey, isE2EEEnabled, getSessionPassphrase,
 } from '../utils/storage';
 import Settings from '../components/Settings';
@@ -22,8 +21,7 @@ import { Colors } from '../constants/Colors';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-const FILTERS = ['All', 'Pinned', 'Lists'] as const;
-type NoteFilter = (typeof FILTERS)[number] | `label:${string}`;
+type NoteFilter = 'All' | 'Pinned' | 'Lists' | `label:${string}`;
 
 const USERNAME_KEY = 'user_name';
 
@@ -57,6 +55,7 @@ export default function NotesScreen() {
     checkUsername();
     loadStoredNotes();
     setNotesChangeListener(setNotes);
+    return removeNotesChangeListener;
   }, []);
 
   useFocusEffect(useCallback(() => {
@@ -70,6 +69,8 @@ export default function NotesScreen() {
     };
     void loadLabels().catch(error => console.error('Failed to load labels:', error));
     return () => { active = false; };
+    // Sync and restore publish a fresh notes array even for catalog-only changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notes]));
 
   // Exit selection mode on hardware back
@@ -82,13 +83,13 @@ export default function NotesScreen() {
     return () => sub.remove();
   }, [isSelectionMode]);
 
-  const checkUsername = async () => {
+  async function checkUsername() {
     try {
       const saved = await AsyncStorage.getItem(USERNAME_KEY);
       if (saved) setUsername(saved);
       else setShowUsernameModal(true);
     } catch (e) { console.error(e); }
-  };
+  }
 
   const saveUsername = async () => {
     if (!tempUsername.trim()) return;
@@ -99,14 +100,14 @@ export default function NotesScreen() {
     } catch (e) { console.error(e); }
   };
 
-  const loadStoredNotes = async () => {
+  async function loadStoredNotes() {
     try {
       const storedNotes = await loadNotes();
       setNotes(storedNotes);
-    } catch (e) {
+    } catch {
       Alert.alert('Error', 'Failed to load notes');
     }
-  };
+  }
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -124,10 +125,10 @@ export default function NotesScreen() {
     await updateNote(updatedNote);
   }, [notes]);
 
-  const clearSelection = () => {
+  function clearSelection() {
     setSelectedIds([]);
     setIsSelectionMode(false);
-  };
+  }
 
   const handleLongPress = useCallback((id: string) => {
     setIsSelectionMode(true);
@@ -351,8 +352,8 @@ export default function NotesScreen() {
               accessibilityRole="button"
               accessibilityLabel="Create a note or list"
               onPress={() => router.push('/select-type')}
-              onPressIn={() => { fabScale.value = withSpring(0.88); }}
-              onPressOut={() => { fabScale.value = withSpring(1); }}
+              onPressIn={() => { fabScale.set(withSpring(0.88)); }}
+              onPressOut={() => { fabScale.set(withSpring(1)); }}
               activeOpacity={1}
             >
               <Ionicons name="add" size={24} color="#272018" />

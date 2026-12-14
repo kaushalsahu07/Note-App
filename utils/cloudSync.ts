@@ -232,7 +232,7 @@ async function apiRequest<T>(
       headers,
       body: body ? JSON.stringify(body) : undefined,
     });
-  } catch (networkErr: any) {
+  } catch {
     throw new Error(
       'Cannot reach the server. It may be waking up — please try again in 30 seconds.'
     );

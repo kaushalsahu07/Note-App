@@ -20,20 +20,11 @@ function AppStack() {
   const [splashVisible, setSplashVisible] = useState(true);
 
   useEffect(() => {
-    checkE2EELock();
-  }, []);
-
-  const checkE2EELock = async () => {
-    try {
-      const locked = await isVaultLocked();
+    void isVaultLocked().then(locked => {
       setIsLocked(locked);
       if (!locked) void startAutoSync();
-    } catch {
-      setIsLocked(true);
-    } finally {
-      setCheckingE2EE(false);
-    }
-  };
+    }).catch(() => setIsLocked(true)).finally(() => setCheckingE2EE(false));
+  }, []);
 
   const handleUnlock = async (passphrase: string): Promise<boolean> => {
     const valid = await verifyE2EEPassphrase(passphrase);
@@ -51,51 +42,51 @@ function AppStack() {
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
       {!checkingE2EE && !isLocked && (
-      <Stack
-        screenOptions={{
-          headerShown: false,
-          contentStyle: {
-            backgroundColor: colors.background,
-          },
-        }}
-      >
-        {/* Home screen — notes grid */}
-        <Stack.Screen name="index" />
+        <Stack
+          screenOptions={{
+            headerShown: false,
+            contentStyle: {
+              backgroundColor: colors.background,
+            },
+          }}
+        >
+          {/* Home screen — notes grid */}
+          <Stack.Screen name="index" />
 
-        {/* Type picker modal — shown before creating any item */}
-        <Stack.Screen
-          name="select-type"
-          options={{ presentation: 'modal' }}
-        />
+          {/* Type picker modal — shown before creating any item */}
+          <Stack.Screen
+            name="select-type"
+            options={{ presentation: 'modal' }}
+          />
 
-        {/* Create screens */}
-        <Stack.Screen
-          name="new"
-          options={{ presentation: 'modal' }}
-        />
-        <Stack.Screen
-          name="new-todo"
-          options={{ presentation: 'modal' }}
-        />
+          {/* Create screens */}
+          <Stack.Screen
+            name="new"
+            options={{ presentation: 'modal' }}
+          />
+          <Stack.Screen
+            name="new-todo"
+            options={{ presentation: 'modal' }}
+          />
 
-        {/* Archive screen */}
-        <Stack.Screen
-          name="archive"
-          options={{ presentation: 'modal' }}
-        />
+          {/* Archive screen */}
+          <Stack.Screen
+            name="archive"
+            options={{ presentation: 'modal' }}
+          />
 
-        {/* View / read a note */}
-        <Stack.Screen
-          name="note/[id]"
-          options={{ presentation: 'modal' }}
-        />
+          {/* View / read a note */}
+          <Stack.Screen
+            name="note/[id]"
+            options={{ presentation: 'modal' }}
+          />
 
-        {/* Edit a to-do list */}
-        <Stack.Screen
-          name="edit/todo/[id]"
-          options={{ presentation: 'modal' }}
-        />
-      </Stack>
+          {/* Edit a to-do list */}
+          <Stack.Screen
+            name="edit/todo/[id]"
+            options={{ presentation: 'modal' }}
+          />
+        </Stack>
       )}
 
       {/* E2EE unlock dialog — shown on app start if E2EE is enabled */}

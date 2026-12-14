@@ -56,15 +56,9 @@ export default function PasswordManager({ renderTrigger }: PasswordManagerProps)
 
   // ─── Init ────────────────────────────────────────────────────────
   useEffect(() => {
-    checkBioSupport();
-    loadBioSettings();
+    void LocalAuthentication.hasHardwareAsync().then(setIsBioSupported);
+    void AsyncStorage.getItem(BIOMETRIC_ENABLED).then(value => setIsBioEnabled(value === 'true'));
   }, []);
-
-  const checkBioSupport = async () => setIsBioSupported(await LocalAuthentication.hasHardwareAsync());
-  const loadBioSettings = async () => {
-    const v = await AsyncStorage.getItem(BIOMETRIC_ENABLED);
-    setIsBioEnabled(v === 'true');
-  };
 
   // ─── Biometric ──────────────────────────────────────────────────
   const toggleBiometric = async () => {
@@ -248,7 +242,7 @@ export default function PasswordManager({ renderTrigger }: PasswordManagerProps)
   };
 
   // ─── Settings modal ──────────────────────────────────────────────
-  const SettingsModal = () => (
+  const settingsModal = (
     <Modal visible={showSettings} transparent animationType="fade" onRequestClose={() => setShowSettings(false)}>
       <View style={styles.overlay}>
         <Animated.View entering={ZoomIn.duration(300)} style={styles.settingsCard}>
@@ -406,7 +400,7 @@ export default function PasswordManager({ renderTrigger }: PasswordManagerProps)
         colors={colors}
       />
 
-      <SettingsModal />
+      {settingsModal}
     </>
   );
 }

@@ -10,6 +10,7 @@ export async function nativeScrypt(password: string, salt: Uint8Array, { N, r, p
   if (!TurboModuleRegistry.get('NitroModules') || !TurboModuleRegistry.get('QuickBase64')) return undefined;
 
   try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- Expo Go must skip native module initialization
     const { scrypt }: typeof import('react-native-quick-crypto') = require('react-native-quick-crypto');
     return await new Promise<Uint8Array | undefined>((resolve, reject) => {
       scrypt(password, salt, dkLen, { N, r, p, maxmem: 64 * 1024 * 1024 }, (error, key) => {

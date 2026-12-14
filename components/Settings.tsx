@@ -67,19 +67,8 @@ export default function Settings({ onClose }: { onClose: () => void }) {
   const [syncStatusText, setSyncStatusText] = useState('Not set up');
   const [autoSyncText, setAutoSyncText] = useState('');
 
-  useEffect(() => {
-    checkE2EEStatus();
-    loadSyncStatus();
-  }, []);
-
-  const checkE2EEStatus = async () => {
-    const enabled = await isE2EEEnabled();
-    setE2eeEnabled(enabled);
-  };
-
-  const loadSyncStatus = async () => {
-    try {
-      const loggedIn = await isLoggedIn();
+  const loadSyncStatus = React.useCallback(() => {
+    return isLoggedIn().then(async loggedIn => {
       setSyncLoggedIn(loggedIn);
       if (loggedIn) {
         const lastSync = await getLastSyncTime();
@@ -114,11 +103,16 @@ export default function Settings({ onClose }: { onClose: () => void }) {
         setSyncStatusText('Not set up');
         setAutoSyncText('');
       }
-    } catch {
+    }).catch(() => {
       setSyncStatusText('Not set up');
       setAutoSyncText('');
-    }
-  };
+    });
+  }, []);
+
+  useEffect(() => {
+    void isE2EEEnabled().then(setE2eeEnabled);
+    void loadSyncStatus();
+  }, [loadSyncStatus]);
 
   // ─── E2EE handlers ─────────────────────────────────────────────────
 

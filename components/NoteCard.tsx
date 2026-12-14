@@ -45,10 +45,10 @@ function NoteCard({
   }));
 
   const handlePressIn = () => {
-    scale.value = withTiming(0.94, { duration: 150 });
+    scale.set(withTiming(0.94, { duration: 150 }));
   };
   const handlePressOut = () => {
-    scale.value = withTiming(1, { duration: 200 });
+    scale.set(withTiming(1, { duration: 200 }));
   };
 
   // ─── Colors ────────────────────────────────────────────────

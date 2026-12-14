@@ -1,9 +1,8 @@
-import { generateId } from '../utils/storage';
 import { CustomAlert as Alert } from '../components/CustomAlert';
 import React, { useState, useMemo, useRef, useCallback } from 'react';
 import { View, TextInput, TouchableOpacity, Text, StyleSheet, KeyboardAvoidingView, Platform } from 'react-native';
 import { useRouter } from 'expo-router';
-import { saveNote } from '../utils/storage';
+import { generateId, saveNote } from '../utils/storage';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import Animated, { FadeInDown, FadeInUp, useSharedValue, useAnimatedStyle, withSpring } from 'react-native-reanimated';
 import { Colors, NOTE_COLORS } from '../constants/Colors';
@@ -37,8 +36,8 @@ export default function NewNoteScreen() {
 
     const handleSave = async () => {
         if (isSaving || !canSave) return;
-        saveBtnScale.value = withSpring(0.93);
-        setTimeout(() => { saveBtnScale.value = withSpring(1); }, 150);
+        saveBtnScale.set(withSpring(0.93));
+        setTimeout(() => { saveBtnScale.set(withSpring(1)); }, 150);
 
         setIsSaving(true);
         try {
@@ -54,7 +53,7 @@ export default function NewNoteScreen() {
             const success = await saveNote(newNote);
             if (success) router.replace('/');
             else Alert.alert('Error', 'Failed to save note');
-        } catch (e) {
+        } catch {
             Alert.alert('Error', 'An unexpected error occurred');
         } finally {
             setIsSaving(false);

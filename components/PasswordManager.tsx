@@ -8,10 +8,8 @@ import Animated, { FadeInDown, ZoomIn } from 'react-native-reanimated';
 import { Colors } from '../constants/Colors';
 import { useNotebookTheme, notebookTypography, NOTEBOOK_ACTION, NOTEBOOK_INK, NOTEBOOK_COLORS } from '../context/NotebookTheme';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { updateSavedPasswords, getSessionPassphrase, type SavedPassword } from '../utils/storage';
-import { decrypt, isEncryptedData } from '../utils/encryption';
+import { updateSavedPasswords, isVaultLocked, loadRawPasswords, type SavedPassword } from '../utils/storage';
 
-const PASSWORDS_KEY = 'saved_passwords';
 const BIOMETRIC_ENABLED = 'biometric_enabled';
 
 // ─── Category accent colors ──────────────────────────────────────────
@@ -88,30 +86,28 @@ export default function PasswordManager({ renderTrigger }: PasswordManagerProps)
       fallbackLabel: 'Use passcode',
       disableDeviceFallback: false,
     });
-    if (r.success) { setIsVisible(true); loadPasswords(); }
+    if (r.success) void loadPasswords();
     else Alert.alert('Authentication Failed', 'Please try again');
   };
 
   const handleOpen = () => {
     if (isBioSupported && isBioEnabled) authenticate();
-    else { setIsVisible(true); loadPasswords(); }
+    else void loadPasswords();
   };
 
   // ─── CRUD (E2EE-aware) ──────────────────────────────────────────
   const loadPasswords = async () => {
-    const raw = await AsyncStorage.getItem(PASSWORDS_KEY);
-    if (!raw) return;
-    if (isEncryptedData(raw)) {
-      const pw = getSessionPassphrase();
-      if (!pw) return;
-      try {
-        const decrypted = await decrypt(raw, pw);
-        setPasswords(JSON.parse(decrypted));
-      } catch {
-        console.error('Failed to decrypt passwords');
+    setPasswords([]);
+    setShowPasswords({});
+    try {
+      if (await isVaultLocked()) {
+        Alert.alert('Vault Locked', 'Unlock your vault to view saved passwords.');
+        return;
       }
-    } else {
-      setPasswords(JSON.parse(raw));
+      setPasswords(await loadRawPasswords());
+      setIsVisible(true);
+    } catch {
+      Alert.alert('Error', 'Could not load saved passwords.');
     }
   };
 

@@ -13,7 +13,7 @@ type DialogMode = 'setup' | 'unlock' | 'change' | 'disable';
 interface E2EESetupDialogProps {
   visible: boolean;
   mode: DialogMode;
-  onClose: () => void;
+  onClose?: () => void;
   onSubmit: (passphrase: string, newPassphrase?: string) => Promise<boolean>;
 }
 
@@ -89,7 +89,7 @@ export default function E2EESetupDialog({
   };
 
   const handleClose = () => {
-    if (submitting.current) return;
+    if (!onClose || submitting.current) return;
     reset();
     onClose();
   };
@@ -266,9 +266,11 @@ export default function E2EESetupDialog({
 
           {/* Buttons */}
           <View style={styles.btnRow}>
-            <TouchableOpacity style={styles.cancelBtn} onPress={handleClose} disabled={isLoading}>
+            {onClose && (
+              <TouchableOpacity style={styles.cancelBtn} onPress={handleClose} disabled={isLoading}>
               <Text style={styles.cancelBtnText}>Cancel</Text>
             </TouchableOpacity>
+            )}
             <TouchableOpacity
               style={[
                 styles.confirmBtn,

@@ -59,6 +59,14 @@ function load(file, mocks = {}) {
   assert.equal(nativeImports, 1);
 
   const encryption = load('utils/encryption.ts', { './nativeScrypt': native });
+  const pw = load('utils/passwordUtils.ts', { './nativeScrypt': native });
+  const verifier = await pw.hashPassword('secret');
+  assert.notEqual(verifier, await pw.hashPassword('secret'));
+  for (const stored of ['secret', hash('secret'), hash('note_salt_v2:' + hash('note_salt_v1:secret:protect')), verifier]) {
+    assert.equal(await pw.verifyPassword('secret', stored), true);
+    assert.equal(await pw.verifyPassword('incorrect', stored), false);
+    if (stored !== 'secret') assert.equal(await pw.verifyPassword(stored, stored), false);
+  }
   const original = JSON.parse(await encryption.decrypt(legacy, 'test-login'));
   assert.equal(original.notes[0].content, 'kept');
   const vault = await encryption.encrypt(JSON.stringify(original.notes), 'device');
@@ -462,11 +470,26 @@ function load(file, mocks = {}) {
   fileText = JSON.stringify([{ ...sampleNotes[0], lastModified: undefined }]);
   assert.equal(await backup.restoreFromBackup(), true);
   assert.equal((await fastVault.loadAllNotes())[0].lastModified, older);
+  const lockedNote = { ...sampleNotes[0], isPasswordProtected: true, password: verifier, title: 'Public',
+    tasks: [{ id: '1', text: 'Private', completed: false }] };
+  assert.equal(fastVault.matchesNoteSearch(lockedNote, 'public'), true);
+  assert.equal(fastVault.matchesNoteSearch(lockedNote, 'vault'), false);
+  assert.equal(fastVault.matchesNoteSearch(lockedNote, 'private'), false);
+  assert.equal(fastVault.matchesNoteSearch({ ...lockedNote, isPasswordProtected: false }, 'private'), true);
+  await fastVault.applyVaultChanges({ notes: [lockedNote], passwords: [{ ...samplePasswords[0], noteId: lockedNote.id }] });
+  assert.equal(await fastVault.updateNote({ ...lockedNote, title: 'Renamed' }), true);
+  assert.equal((await fastVault.loadRawPasswords())[0].title, 'Renamed');
+  assert.equal((await fastVault.loadRawPasswords())[0].password, 'secret');
   const beforeLock = picks;
   fastVault.clearSessionPassphrase();
   assert.equal(await backup.restoreFromBackup(), false);
   assert.equal(alertTitle, 'Vault Locked');
   assert.equal(picks, beforeLock);
+  assert.equal(await fastVault.isVaultLocked(), true);
+  fastVault.setSessionPassphrase('legacy-v2');
+  assert.equal(await fastVault.isVaultLocked(), false);
+  await fastVault.applyVaultChanges({ passwords: [] });
+  assert.deepEqual(await fastVault.loadRawPasswords(), []);
 
   console.log('Passed locked startup, fast Open Vault unlock/wrong-passphrase check, e2ee:v2->v3 upgrade, password-only login/sync/restore, token refresh, offline status, logout baseline cleanup, legacy silent upgrade, cloud conflicts, concurrent local edits, unchanged records, deletion, and empty-cloud upload checks.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

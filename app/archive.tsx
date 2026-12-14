@@ -4,6 +4,7 @@ import { View, Text, TouchableOpacity, StyleSheet, BackHandler } from 'react-nat
 import { useRouter, useFocusEffect } from 'expo-router';
 import { useState, useEffect, useCallback } from 'react';
 import NotebookGrid from '../components/NotebookGrid';
+import { matchesNoteSearch } from '../utils/storage';
 import SearchBar from '../components/SearchBar';
 import { loadArchivedNotes, unarchiveNotes, deleteNotes, Note, updateNote } from '../utils/storage';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -117,7 +118,7 @@ export default function ArchiveScreen() {
     const search = query.toLowerCase();
     if (!search) return notes;
     return notes.filter(note =>
-      note.title.toLowerCase().includes(search) || note.content.toLowerCase().includes(search)
+      matchesNoteSearch(note, search)
     );
   }, [notes, query]);
 

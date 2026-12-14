@@ -8,7 +8,7 @@ import { useNotebookTheme } from '../context/NotebookTheme';
 import E2EESetupDialog from '../components/E2EESetupDialog';
 import SplashScreen from '../components/SplashScreen';
 import {
-  isE2EEEnabled, verifyE2EEPassphrase, setSessionPassphrase,
+  isVaultLocked, verifyE2EEPassphrase, setSessionPassphrase,
   notifyNotesChanged, upgradeVaultEncryptionIfNeeded,
 } from '../utils/storage';
 import { startAutoSync } from '../utils/cloudSync';
@@ -25,14 +25,13 @@ function AppStack() {
 
   const checkE2EELock = async () => {
     try {
-      const enabled = await isE2EEEnabled();
-      setIsLocked(enabled);
+      const locked = await isVaultLocked();
+      setIsLocked(locked);
+      if (!locked) void startAutoSync();
     } catch {
-      setIsLocked(false);
+      setIsLocked(true);
     } finally {
       setCheckingE2EE(false);
-      // Start auto-sync listener (runs in background)
-      void startAutoSync();
     }
   };
 
@@ -51,6 +50,7 @@ function AppStack() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
+      {!checkingE2EE && !isLocked && (
       <Stack
         screenOptions={{
           headerShown: false,
@@ -96,16 +96,12 @@ function AppStack() {
           options={{ presentation: 'modal' }}
         />
       </Stack>
+      )}
 
       {/* E2EE unlock dialog — shown on app start if E2EE is enabled */}
       <E2EESetupDialog
         visible={isLocked && !checkingE2EE}
         mode="unlock"
-        onClose={() => {
-          // User cannot dismiss the unlock dialog — they must enter their passphrase
-          // But we allow closing it so the app doesn't hard-lock (they'll see empty data)
-          setIsLocked(false);
-        }}
         onSubmit={handleUnlock}
       />
 

@@ -136,6 +136,10 @@ export async function isE2EEEnabled(): Promise<boolean> {
   return val === 'true';
 }
 
+export async function isVaultLocked() {
+  return await isE2EEEnabled() && !getSessionPassphrase();
+}
+
 export async function verifyE2EEPassphrase(passphrase: string): Promise<boolean> {
   const storedHash = await AsyncStorage.getItem(E2EE_PASSPHRASE_HASH_KEY);
   if (!storedHash) return false;
@@ -576,13 +580,35 @@ export async function deleteNotes(ids: string[]): Promise<boolean> {
   });
 }
 
+export function matchesNoteSearch(note: Note, search: string): boolean {
+  if (note.title.toLowerCase().includes(search)) return true;
+  if (note.isPasswordProtected) return false;
+  return note.content.toLowerCase().includes(search) ||
+    !!note.tasks?.some(task => task.text.toLowerCase().includes(search));
+}
+
 export async function updateNote(updatedNote: Note): Promise<boolean> {
   return queueNoteWrite(async () => {
     const notes = await loadRawNotes();
     const updatedNotes = notes.map(note =>
       note.id === updatedNote.id ? updatedNote : note
     );
-    await saveRawNotes(updatedNotes);
+    const renamed = updatedNote.isPasswordProtected &&
+      notes.some(note => note.id === updatedNote.id && note.title !== updatedNote.title);
+    const passwords = renamed ? await loadRawPasswords() : [];
+    if (passwords.some(item => item.noteId === updatedNote.id)) {
+      const updatedPasswords = passwords.map(item => item.noteId === updatedNote.id
+        ? { ...item, title: updatedNote.title, lastModified: updatedNote.lastModified } : item);
+      const encode = await getVaultEncoder();
+      await AsyncStorage.multiSet([
+        [NOTES_KEY, await encode(updatedNotes)],
+        [PASSWORDS_KEY, await encode(updatedPasswords)],
+      ]);
+      _notesCache = updatedNotes;
+      _passwordsCache = updatedPasswords;
+    } else {
+      await saveRawNotes(updatedNotes);
+    }
     console.log('Note updated:', updatedNote.id);
     notesChangeCallback?.(updatedNotes.filter(n => !n.archived));
     return true;

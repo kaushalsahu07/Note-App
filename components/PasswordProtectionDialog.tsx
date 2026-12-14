@@ -56,7 +56,7 @@ export default function PasswordProtectionDialog({
           </View>
 
           <Text style={styles.title}>Set Password</Text>
-          <Text style={styles.subtitle}>Protect this note with a password</Text>
+          <Text style={styles.subtitle}>A password limits access in the app. Enable end-to-end encryption in Settings to encrypt stored notes.</Text>
 
           {/* Password input */}
           <View style={styles.inputRow}>

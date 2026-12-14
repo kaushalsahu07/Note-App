@@ -2,7 +2,7 @@
   "expo": {
     "name": "Notes",
     "slug": "note",
-    "version": "1.5.5",
+    "version": "2.0.0",
     "owner": "kaushalsahus-team",
     "orientation": "portrait",
     "icon": "./assets/icon.png",

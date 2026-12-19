@@ -74,10 +74,10 @@ Run `npm test` for the storage, password, backup and sync regression suite, `npm
 ## Contact
 For any inquiries, reach out at [kaushalsahu.me@gmail.com](mailto:kaushalsahu.me@gmail.com).<br>
 GitHub: [@kaushalsahu07](https://github.com/kaushalsahu07).<br>
-Linkedin: [@kaushalsahu07](https://www.linkedin.com/in/kaushalsahu07).<br>
-Instagram: [@cd.kaushal](https://www.instagram.com/cd.kaushal?igsh=cTVram1ia3Vvamxz).<br>
-Portfolio: [kaushalsahu.tech ](https://kaushalsahu.tech/)<br>
-X (Tweeter): [@kaushalsahu_07](https://x.com/kaushalsahu_07?t=7nk-jApWrJkgW6YwklJZWQ&s=09).
+Linkedin: [@kaushalsahu07](https://www.linkedin.com/in/sahukaushal).<br>
+Instagram: [@cd.kaushal](https://www.instagram.com/cdkaushal).<br>
+Portfolio: [sahukaushal.tech ](https://sahukaushal.tech/)<br>
+X (Tweeter): [@kaushalsahu_07](https://x.com/kaushalrsahu).
 
 ## Screenshots
 
